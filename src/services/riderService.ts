@@ -1,0 +1,513 @@
+import {
+  signInWithEmailAndPassword,
+  signOut,
+  updatePassword,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { auth, db } from '../config/firebase';
+import {
+  Rider,
+  RiderAccountMapping,
+  RiderAssignment,
+  RiderAssignmentStatus,
+  RiderCashLedgerEntry,
+  RiderFinancialLedgerEntry,
+  RiderOpsConfig,
+  RiderOvertimeRequest,
+  RiderSlot,
+  RiderSlotBooking,
+  RiderStatus,
+} from '../types/rider';
+
+export const DEFAULT_CONFIG: RiderOpsConfig = {
+  defaultFullTimeSalary: 22000,
+  defaultShiftStartTime: '09:00',
+  defaultShiftEndTime: '18:00',
+  defaultBreakMinutes: 45,
+  defaultWorkingDays: [0, 1, 2, 3, 4, 5],
+  overtimeRiderPct: 80,
+  partTimeRiderPct: 90,
+  assignmentAckTimeoutSeconds: 120,
+  missedAssignmentPenaltyRs: 50,
+  slotCancellationWindowMinutes: 60,
+  zones: ['Hetauda Central', 'Hetauda Main Road', 'Chaughada', 'Hatiya', 'Basamadi', 'TCN Road'],
+};
+
+export function toSafeNumber(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function formatRs(val: unknown): string {
+  return `Rs. ${Math.round(toSafeNumber(val, 0)).toLocaleString('en-NP')}`;
+}
+
+export function todayDateString(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function timeStringToMinutes(hhmm: string): number {
+  const [h, m] = (hhmm || '00:00').split(':').map((n) => Number(n) || 0);
+  return h * 60 + m;
+}
+
+export function isTimeWithinRange(nowMins: number, startHHMM: string, endHHMM: string): boolean {
+  const s = timeStringToMinutes(startHHMM);
+  const e = timeStringToMinutes(endHHMM);
+  if (e >= s) return nowMins >= s && nowMins <= e;
+  return nowMins >= s || nowMins <= e;
+}
+
+export function buildRiderAuthEmail(username: string): string {
+  const clean = username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  return `${clean}@rider.gozi.app`;
+}
+
+export async function signInRiderWithUsername(username: string, password: string): Promise<{
+  rider: Rider;
+  account: RiderAccountMapping;
+}> {
+  const email = buildRiderAuthEmail(username);
+  const cred = await signInWithEmailAndPassword(auth, email, password);
+
+  const accSnap = await getDoc(doc(db, 'riderAccounts', cred.user.uid));
+  if (!accSnap.exists()) {
+    await signOut(auth);
+    throw new Error('This account is not registered as a Gozi Rider.');
+  }
+  const account = accSnap.data() as RiderAccountMapping;
+  if (!account.isActive) {
+    await signOut(auth);
+    throw new Error('Your rider account has been suspended. Contact Gozi Ops.');
+  }
+
+  const riderSnap = await getDoc(doc(db, 'riders', account.riderId));
+  if (!riderSnap.exists()) {
+    await signOut(auth);
+    throw new Error('Rider profile not found.');
+  }
+  const rider = { id: riderSnap.id, ...(riderSnap.data() as Omit<Rider, 'id'>) };
+  if (!rider.isActive) {
+    await signOut(auth);
+    throw new Error('Your rider profile is currently suspended.');
+  }
+
+  const nowIso = new Date().toISOString();
+  await Promise.all([
+    updateDoc(doc(db, 'riderAccounts', cred.user.uid), { lastLoginAt: nowIso, updatedAt: nowIso }),
+    updateDoc(doc(db, 'riders', rider.id), { lastLoginAt: nowIso, updatedAt: nowIso }),
+  ]).catch(() => {});
+
+  return { rider, account };
+}
+
+export async function completeFirstLoginPasswordChange(params: {
+  newPassword: string;
+  riderId: string;
+  uid: string;
+}): Promise<void> {
+  if (!auth.currentUser) throw new Error('Not signed in.');
+  if (params.newPassword.length < 6) throw new Error('Password must be at least 6 characters.');
+
+  await updatePassword(auth.currentUser, params.newPassword);
+  const nowIso = new Date().toISOString();
+  await Promise.all([
+    updateDoc(doc(db, 'riderAccounts', params.uid), { mustChangePassword: false, updatedAt: nowIso }),
+    updateDoc(doc(db, 'riders', params.riderId), { mustChangePassword: false, updatedAt: nowIso }),
+  ]);
+}
+
+export function canRiderGoOnline(params: {
+  rider: Rider;
+  todayBookings: RiderSlotBooking[];
+  todayOvertime: RiderOvertimeRequest[];
+  config: RiderOpsConfig;
+}): { allowed: boolean; reason?: string; isOvertime: boolean } {
+  const { rider, config } = params;
+  if (!rider.isActive) return { allowed: false, reason: 'Account suspended', isOvertime: false };
+
+  const now = new Date();
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  const type = rider.riderType || 'PART_TIME';
+
+  if (type === 'FULL_TIME') {
+    const workingDays = rider.workingDays || config.defaultWorkingDays;
+    const start = rider.shiftStartTime || config.defaultShiftStartTime;
+    const end = rider.shiftEndTime || config.defaultShiftEndTime;
+
+    if (workingDays.includes(now.getDay()) && isTimeWithinRange(nowMins, start, end)) {
+      return { allowed: true, isOvertime: false };
+    }
+
+    const approvedOt = params.todayOvertime.find(
+      (ot) =>
+        (ot.status === 'approved' || ot.status === 'modified') &&
+        isTimeWithinRange(
+          nowMins,
+          ot.approvedStartTime || ot.requestedStartTime,
+          ot.approvedEndTime || ot.requestedEndTime
+        )
+    );
+    if (approvedOt) return { allowed: true, isOvertime: true };
+
+    return {
+      allowed: false,
+      reason: `Outside your shift (${start} - ${end}). Request & get Overtime approved to go online.`,
+      isOvertime: false,
+    };
+  }
+
+  const activeBooking = params.todayBookings.find(
+    (b) => b.status === 'BOOKED' && isTimeWithinRange(nowMins, b.startTime, b.endTime)
+  );
+  if (activeBooking) return { allowed: true, isOvertime: false };
+
+  return {
+    allowed: false,
+    reason: 'Reserve an active time slot in Account -> Slots before going online.',
+    isOvertime: false,
+  };
+}
+
+export async function toggleRiderOnlineStatus(params: {
+  rider: Rider;
+  targetStatus: RiderStatus;
+  todayBookings: RiderSlotBooking[];
+  todayOvertime: RiderOvertimeRequest[];
+  config: RiderOpsConfig;
+}): Promise<void> {
+  if (params.targetStatus === 'offline' && params.rider.currentOrderId) {
+    throw new Error('Finish or fail your active delivery before going offline.');
+  }
+
+  if (params.targetStatus === 'online') {
+    const check = canRiderGoOnline(params);
+    if (!check.allowed) {
+      throw new Error(check.reason || 'You are not eligible to go online right now.');
+    }
+  }
+
+  await updateDoc(doc(db, 'riders', params.rider.id), {
+    status: params.targetStatus,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function bookSlotTx(params: {
+  slotId: string;
+  riderId: string;
+  riderName: string;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const bookingId = `${params.slotId}_${params.riderId}`;
+
+  await runTransaction(db, async (tx) => {
+    const slotRef = doc(db, 'riderSlots', params.slotId);
+    const bookingRef = doc(db, 'riderSlotBookings', bookingId);
+    const [slotSnap, bookingSnap] = await Promise.all([tx.get(slotRef), tx.get(bookingRef)]);
+    if (!slotSnap.exists()) throw new Error('Slot no longer exists.');
+    const slot = slotSnap.data() as RiderSlot;
+
+    if (slot.status === 'closed' || slot.status === 'cancelled') {
+      throw new Error(`Slot is ${slot.status}.`);
+    }
+    if (new Date(slot.bookingDeadline).getTime() < Date.now()) {
+      throw new Error('Booking deadline has passed.');
+    }
+    if (bookingSnap.exists() && (bookingSnap.data() as RiderSlotBooking).status === 'BOOKED') {
+      throw new Error('You already reserved this slot.');
+    }
+    if (slot.bookedCount >= slot.maxRiders) {
+      throw new Error('Slot capacity is full.');
+    }
+
+    const nextCount = (slot.bookedCount || 0) + 1;
+    tx.update(slotRef, {
+      bookedCount: nextCount,
+      status: nextCount >= slot.maxRiders ? 'full' : 'open',
+      updatedAt: nowIso,
+    });
+    tx.set(bookingRef, {
+      id: bookingId,
+      slotId: params.slotId,
+      riderId: params.riderId,
+      riderName: params.riderName,
+      date: slot.date,
+      startTime: slot.startTime,
+      endTime: slot.endTime,
+      zone: slot.zone,
+      status: 'BOOKED',
+      bookedAt: nowIso,
+      updatedAt: nowIso,
+    });
+  });
+}
+
+export async function cancelSlotBookingTx(params: {
+  slotId: string;
+  riderId: string;
+}): Promise<void> {
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const bookingId = `${params.slotId}_${params.riderId}`;
+
+  await runTransaction(db, async (tx) => {
+    const slotRef = doc(db, 'riderSlots', params.slotId);
+    const bookingRef = doc(db, 'riderSlotBookings', bookingId);
+    const [slotSnap, bookingSnap] = await Promise.all([tx.get(slotRef), tx.get(bookingRef)]);
+    if (!slotSnap.exists() || !bookingSnap.exists()) throw new Error('Booking not found.');
+
+    const slot = slotSnap.data() as RiderSlot;
+    const booking = bookingSnap.data() as RiderSlotBooking;
+    if (booking.status !== 'BOOKED') throw new Error('Booking already cancelled.');
+
+    const slotStart = new Date(`${slot.date}T${slot.startTime}:00`);
+    const minsLeft = (slotStart.getTime() - now.getTime()) / 60000;
+    const windowMins = slot.cancellationWindowMinutes ?? 60;
+    if (minsLeft < windowMins) {
+      throw new Error(`Cancellation closes ${windowMins} mins before slot start.`);
+    }
+
+    const nextCount = Math.max(0, (slot.bookedCount || 1) - 1);
+    tx.update(slotRef, {
+      bookedCount: nextCount,
+      status: slot.status === 'full' ? 'open' : slot.status,
+      updatedAt: nowIso,
+    });
+    tx.update(bookingRef, {
+      status: 'CANCELLED',
+      cancelledAt: nowIso,
+      updatedAt: nowIso,
+    });
+  });
+}
+
+export async function submitOvertimeRequest(params: {
+  riderId: string;
+  riderName: string;
+  date: string;
+  requestedStartTime: string;
+  requestedEndTime: string;
+  reason?: string;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const ref = doc(collection(db, 'riderOvertimeRequests'));
+  await setDoc(ref, {
+    id: ref.id,
+    riderId: params.riderId,
+    riderName: params.riderName,
+    date: params.date,
+    requestedStartTime: params.requestedStartTime,
+    requestedEndTime: params.requestedEndTime,
+    reason: params.reason || '',
+    status: 'pending',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+}
+
+export async function transitionAssignmentTx(params: {
+  assignment: RiderAssignment;
+  nextStatus: Extract<RiderAssignmentStatus, 'READY' | 'ARRIVED_AT_SHOP' | 'PICKED_UP' | 'DELIVERED' | 'FAILED'>;
+  config: RiderOpsConfig;
+  deliveryOtp?: string;
+  deliveryNote?: string;
+  failedReason?: string;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const today = todayDateString();
+
+  const subsSnap = await getDocs(
+    query(collection(db, 'subOrders'), where('parentOrderId', '==', params.assignment.orderId))
+  );
+  const subIds = subsSnap.docs.map((d) => d.id);
+
+  await runTransaction(db, async (tx) => {
+    const aRef = doc(db, 'riderAssignments', params.assignment.id);
+    const riderRef = doc(db, 'riders', params.assignment.riderId);
+    const orderRef = doc(db, 'orders', params.assignment.orderId);
+
+    const [aSnap, riderSnap, orderSnap] = await Promise.all([
+      tx.get(aRef),
+      tx.get(riderRef),
+      tx.get(orderRef),
+    ]);
+    if (!aSnap.exists() || !riderSnap.exists() || !orderSnap.exists()) {
+      throw new Error('Assignment, rider, or order not found.');
+    }
+
+    const cur = aSnap.data() as RiderAssignment;
+    const rider = riderSnap.data() as Rider;
+    const order = orderSnap.data() as any;
+
+    const patch: Record<string, unknown> = {
+      status: params.nextStatus,
+      updatedAt: nowIso,
+    };
+    if (params.deliveryOtp) patch.deliveryOtp = params.deliveryOtp;
+    if (params.deliveryNote) patch.deliveryNote = params.deliveryNote;
+    if (params.nextStatus === 'READY') patch.acknowledgedAt = nowIso;
+    if (params.nextStatus === 'ARRIVED_AT_SHOP') patch.arrivedAtShopAt = nowIso;
+    if (params.nextStatus === 'PICKED_UP') patch.pickedUpAt = nowIso;
+    if (params.nextStatus === 'DELIVERED') patch.deliveredAt = nowIso;
+    if (params.nextStatus === 'FAILED') {
+      patch.failedAt = nowIso;
+      patch.failedReason = params.failedReason || 'Customer unreachable';
+    }
+    tx.update(aRef, patch);
+
+    if (params.nextStatus === 'PICKED_UP') {
+      tx.update(orderRef, { status: 'out_for_delivery', updatedAt: nowIso });
+      for (const sid of subIds) {
+        tx.update(doc(db, 'subOrders', sid), { status: 'PICKED_UP', pickedUpAt: nowIso, updatedAt: nowIso });
+      }
+    }
+
+    if (params.nextStatus === 'FAILED') {
+      tx.update(orderRef, {
+        status: 'failed',
+        failureReason: params.failedReason || 'Delivery failed',
+        updatedAt: nowIso,
+      });
+      tx.update(riderRef, {
+        status: 'online',
+        currentOrderId: null,
+        currentAssignmentId: null,
+        updatedAt: nowIso,
+      });
+    }
+
+    if (params.nextStatus === 'DELIVERED') {
+      const charge = toSafeNumber(cur.deliveryCharge, 0);
+      const isFt = (rider.riderType || 'PART_TIME') === 'FULL_TIME';
+      const pct = isFt
+        ? cur.isOvertime
+          ? toSafeNumber(rider.overtimeRiderPct, params.config.overtimeRiderPct)
+          : 0
+        : toSafeNumber(rider.partTimeRiderPct, params.config.partTimeRiderPct);
+      const riderAmount = pct > 0 ? Math.round((charge * pct) / 100) : 0;
+      const goziAmount = Math.max(0, charge - riderAmount);
+
+      if (riderAmount > 0) {
+        const ledgerId = isFt
+          ? `OT_${cur.orderId}_${rider.id}`
+          : `PT_${cur.orderId}_${rider.id}`;
+        const ledgerRef = doc(db, 'riderFinancialLedger', ledgerId);
+        const existing = await tx.get(ledgerRef);
+        if (!existing.exists()) {
+          const entry: RiderFinancialLedgerEntry = {
+            id: ledgerId,
+            riderId: rider.id,
+            orderNumber: cur.orderNumber,
+            entryType: isFt ? 'FULL_TIME_OVERTIME_SHARE' : 'PART_TIME_DELIVERY_SHARE',
+            grossDeliveryCharge: charge,
+            riderSharePct: pct,
+            goziSharePct: 100 - pct,
+            riderAmount,
+            goziAmount,
+            date: today,
+            createdAt: nowIso,
+          };
+          tx.set(ledgerRef, entry);
+        }
+      }
+
+      let codIncrement = 0;
+      if (order.paymentMethod === 'cod' && cur.codAmountToCollect > 0) {
+        const cashId = `COD_${cur.orderId}`;
+        const cashRef = doc(db, 'riderCashLedger', cashId);
+        const existingCash = await tx.get(cashRef);
+        if (!existingCash.exists()) {
+          codIncrement = cur.codAmountToCollect;
+          const cashEntry: RiderCashLedgerEntry = {
+            id: cashId,
+            riderId: rider.id,
+            orderNumber: cur.orderNumber,
+            type: 'COD_COLLECTED',
+            amount: codIncrement,
+            status: 'CONFIRMED',
+            date: today,
+            createdAt: nowIso,
+          };
+          tx.set(cashRef, cashEntry);
+        }
+      }
+
+      tx.update(orderRef, {
+        status: 'delivered',
+        paymentStatus: 'paid',
+        deliveredAt: nowIso,
+        deliveredDate: today,
+        updatedAt: nowIso,
+      });
+
+      for (const sid of subIds) {
+        tx.update(doc(db, 'subOrders', sid), { status: 'DELIVERED', deliveredAt: nowIso, updatedAt: nowIso });
+      }
+
+      tx.update(riderRef, {
+        status: 'online',
+        currentOrderId: null,
+        currentAssignmentId: null,
+        todayDeliveries: toSafeNumber(rider.todayDeliveries, 0) + 1,
+        totalDeliveries: toSafeNumber(rider.totalDeliveries, 0) + 1,
+        todayEarnings: toSafeNumber(rider.todayEarnings, 0) + riderAmount,
+        totalEarnings: toSafeNumber(rider.totalEarnings, 0) + riderAmount,
+        unpaidBalance: toSafeNumber(rider.unpaidBalance, 0) + riderAmount,
+        cashToDeposit: toSafeNumber(rider.cashToDeposit, 0) + codIncrement,
+        updatedAt: nowIso,
+      });
+    }
+  });
+}
+
+export async function declareCashDeposit(params: {
+  riderId: string;
+  riderName: string;
+  amount: number;
+  method: 'CASH_HUB' | 'ESEWA' | 'KHALTI' | 'BANK';
+  reference?: string;
+  note?: string;
+}): Promise<void> {
+  if (params.amount <= 0) throw new Error('Enter a valid amount greater than Rs. 0');
+  const nowIso = new Date().toISOString();
+  const id = `DEP_${Date.now()}_${params.riderId}`;
+  await setDoc(doc(db, 'riderCashLedger', id), {
+    id,
+    riderId: params.riderId,
+    riderName: params.riderName,
+    type: 'DEPOSIT_DECLARED',
+    amount: Math.round(params.amount),
+    method: params.method,
+    reference: params.reference || '',
+    note: params.note || '',
+    status: 'PENDING_VERIFICATION',
+    date: todayDateString(),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+}
+
+export async function disputePenalty(penaltyId: string, disputeReason: string): Promise<void> {
+  if (!disputeReason.trim()) throw new Error('Please enter a short reason for your dispute.');
+  const nowIso = new Date().toISOString();
+  await updateDoc(doc(db, 'riderPenalties', penaltyId), {
+    status: 'DISPUTED',
+    disputeReason: disputeReason.trim(),
+    disputedAt: nowIso,
+    updatedAt: nowIso,
+  });
+}

@@ -1,0 +1,325 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { Home, Map, Package, User, Wallet } from 'lucide-react-native';
+import { auth, db } from './src/config/firebase';
+import { AccountScreen } from './src/screens/AccountScreen';
+import { EarningsScreen } from './src/screens/EarningsScreen';
+import { HomeScreen } from './src/screens/HomeScreen';
+import { LoginScreen } from './src/screens/LoginScreen';
+import { MapScreen } from './src/screens/MapScreen';
+import { OrdersScreen } from './src/screens/OrdersScreen';
+import {
+  startAdaptiveRiderLocationTracking,
+  stopAdaptiveRiderLocationTracking,
+} from './src/services/locationService';
+import {
+  setupRiderNotifications,
+  triggerLoudAssignmentAlert,
+} from './src/services/notificationService';
+import { DEFAULT_CONFIG, todayDateString } from './src/services/riderService';
+import {
+  Rider,
+  RiderAccountMapping,
+  RiderAssignment,
+  RiderCashLedgerEntry,
+  RiderFinancialLedgerEntry,
+  RiderHotspot,
+  RiderOpsConfig,
+  RiderOvertimeRequest,
+  RiderPenalty,
+  RiderSlot,
+  RiderSlotBooking,
+} from './src/types/rider';
+
+type TabKey = 'home' | 'orders' | 'map' | 'earnings' | 'account';
+
+export default function App() {
+  const [booting, setBooting] = useState(true);
+  const [account, setAccount] = useState<RiderAccountMapping | null>(null);
+  const [rider, setRider] = useState<Rider | null>(null);
+  const [config, setConfig] = useState<RiderOpsConfig>(DEFAULT_CONFIG);
+  const [activeTab, setActiveTab] = useState<TabKey>('home');
+
+  const [assignments, setAssignments] = useState<RiderAssignment[]>([]);
+  const [slots, setSlots] = useState<RiderSlot[]>([]);
+  const [bookings, setBookings] = useState<RiderSlotBooking[]>([]);
+  const [overtimeRequests, setOvertimeRequests] = useState<RiderOvertimeRequest[]>([]);
+  const [financialLedger, setFinancialLedger] = useState<RiderFinancialLedgerEntry[]>([]);
+  const [cashLedger, setCashLedger] = useState<RiderCashLedgerEntry[]>([]);
+  const [penalties, setPenalties] = useState<RiderPenalty[]>([]);
+  const [hotspots, setHotspots] = useState<RiderHotspot[]>([]);
+
+  const alertedAssignmentIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let unsubAcc: (() => void) | undefined;
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (!user) {
+        setAccount(null);
+        setRider(null);
+        setBooting(false);
+        stopAdaptiveRiderLocationTracking();
+        return;
+      }
+      unsubAcc = onSnapshot(doc(db, 'riderAccounts', user.uid), (snap) => {
+        if (!snap.exists()) {
+          setAccount(null);
+          setRider(null);
+          setBooting(false);
+          return;
+        }
+        const acc = snap.data() as RiderAccountMapping;
+        if (!acc.isActive || acc.mustChangePassword) {
+          setAccount(null);
+          setBooting(false);
+          return;
+        }
+        setAccount(acc);
+        setBooting(false);
+      });
+    });
+
+    return () => {
+      unsubAuth();
+      unsubAcc?.();
+    };
+  }, []);
+
+  // Subscribe to rider profile, config, assignments, slots, ledgers, hotspots
+  useEffect(() => {
+    if (!account?.riderId) return;
+    const riderId = account.riderId;
+    const today = todayDateString();
+
+    setupRiderNotifications().then((token) => {
+      if (token) {
+        updateDoc(doc(db, 'riders', riderId), { fcmToken: token }).catch(() => {});
+      }
+    });
+
+    const unsubs = [
+      onSnapshot(doc(db, 'riders', riderId), (snap) => {
+        if (snap.exists()) {
+          const r = { id: snap.id, ...(snap.data() as Omit<Rider, 'id'>) };
+          setRider(r);
+          if (r.status === 'online' || r.status === 'busy') {
+            startAdaptiveRiderLocationTracking(r);
+          } else {
+            stopAdaptiveRiderLocationTracking();
+          }
+        }
+      }),
+      onSnapshot(doc(db, 'settings', 'riderConfig'), (snap) => {
+        if (snap.exists()) {
+          setConfig({ ...DEFAULT_CONFIG, ...(snap.data() as Partial<RiderOpsConfig>) });
+        }
+      }),
+      onSnapshot(
+        query(
+          collection(db, 'riderAssignments'),
+          where('riderId', '==', riderId),
+          orderBy('createdAt', 'desc'),
+          limit(20)
+        ),
+        (snap) => {
+          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>) }));
+          setAssignments(list);
+
+          const pending = list.find((a) => a.status === 'PENDING_ACK');
+          if (pending && alertedAssignmentIdRef.current !== pending.id) {
+            alertedAssignmentIdRef.current = pending.id;
+            triggerLoudAssignmentAlert(pending.orderNumber, pending.shopNames[0] || 'Gozi Shop');
+            setActiveTab('orders');
+          }
+        }
+      ),
+      onSnapshot(
+        query(collection(db, 'riderSlots'), where('date', '>=', today), orderBy('date', 'asc'), limit(25)),
+        (snap) => setSlots(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderSlot, 'id'>) })))
+      ),
+      onSnapshot(
+        query(collection(db, 'riderSlotBookings'), where('riderId', '==', riderId), where('date', '>=', today)),
+        (snap) => setBookings(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderSlotBooking, 'id'>) })))
+      ),
+      onSnapshot(
+        query(collection(db, 'riderOvertimeRequests'), where('riderId', '==', riderId), orderBy('createdAt', 'desc'), limit(10)),
+        (snap) => setOvertimeRequests(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderOvertimeRequest, 'id'>) })))
+      ),
+      onSnapshot(
+        query(collection(db, 'riderFinancialLedger'), where('riderId', '==', riderId), orderBy('createdAt', 'desc'), limit(20)),
+        (snap) => setFinancialLedger(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderFinancialLedgerEntry, 'id'>) })))
+      ),
+      onSnapshot(
+        query(collection(db, 'riderCashLedger'), where('riderId', '==', riderId), orderBy('createdAt', 'desc'), limit(20)),
+        (snap) => setCashLedger(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderCashLedgerEntry, 'id'>) })))
+      ),
+      onSnapshot(
+        query(collection(db, 'riderPenalties'), where('riderId', '==', riderId), orderBy('createdAt', 'desc'), limit(15)),
+        (snap) => setPenalties(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderPenalty, 'id'>) })))
+      ),
+      onSnapshot(collection(db, 'riderHotspots'), (snap) => {
+        setHotspots(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderHotspot, 'id'>) })));
+      }),
+    ];
+
+    return () => {
+      unsubs.forEach((u) => u());
+      stopAdaptiveRiderLocationTracking();
+    };
+  }, [account?.riderId]);
+
+  if (booting) {
+    return (
+      <View style={styles.boot}>
+        <ActivityIndicator size="large" color="#0F766E" />
+      </View>
+    );
+  }
+
+  if (!account || !rider) {
+    return (
+      <SafeAreaProvider>
+        <StatusBar style="light" />
+        <LoginScreen
+          onAuthenticated={(r, acc) => {
+            setRider(r);
+            setAccount(acc);
+          }}
+        />
+      </SafeAreaProvider>
+    );
+  }
+
+  const activeAssignment =
+    assignments.find((a) =>
+      ['PENDING_ACK', 'READY', 'ARRIVED_AT_SHOP', 'PICKED_UP'].includes(a.status)
+    ) || null;
+  const recentAssignments = assignments.filter((a) => a.id !== activeAssignment?.id);
+  const today = todayDateString();
+  const todayBookings = bookings.filter((b) => b.date === today);
+  const todayOvertime = overtimeRequests.filter((o) => o.date === today);
+
+  return (
+    <SafeAreaProvider>
+      <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+        <StatusBar style="dark" />
+
+        {/* Screen Content */}
+        <View style={{ flex: 1 }}>
+          {activeTab === 'home' && (
+            <HomeScreen
+              rider={rider}
+              config={config}
+              activeAssignment={activeAssignment}
+              todayBookings={todayBookings}
+              todayOvertime={todayOvertime}
+              onOpenOrders={() => setActiveTab('orders')}
+              onOpenEarnings={() => setActiveTab('earnings')}
+              onOpenAccount={() => setActiveTab('account')}
+            />
+          )}
+          {activeTab === 'orders' && (
+            <OrdersScreen
+              activeAssignment={activeAssignment}
+              recentAssignments={recentAssignments}
+              config={config}
+            />
+          )}
+          {activeTab === 'map' && (
+            <MapScreen rider={rider} activeAssignment={activeAssignment} hotspots={hotspots} />
+          )}
+          {activeTab === 'earnings' && (
+            <EarningsScreen
+              rider={rider}
+              config={config}
+              financialLedger={financialLedger}
+              cashLedger={cashLedger}
+              penalties={penalties}
+            />
+          )}
+          {activeTab === 'account' && (
+            <AccountScreen
+              rider={rider}
+              config={config}
+              slots={slots}
+              bookings={bookings}
+              overtimeRequests={overtimeRequests}
+            />
+          )}
+        </View>
+
+        {/* Bottom 5-Tab Bar */}
+        <View style={styles.tabBar}>
+          {(
+            [
+              { key: 'home', label: 'Home', Icon: Home },
+              { key: 'orders', label: 'Orders', Icon: Package, badge: activeAssignment ? 1 : 0 },
+              { key: 'map', label: 'Map', Icon: Map },
+              { key: 'earnings', label: 'Earnings', Icon: Wallet },
+              { key: 'account', label: 'Account', Icon: User },
+            ] as const
+          ).map(({ key, label, Icon, ...rest }) => {
+            const active = activeTab === key;
+            const badge = 'badge' in rest ? rest.badge : 0;
+            return (
+              <TouchableOpacity
+                key={key}
+                style={styles.tabBtn}
+                onPress={() => setActiveTab(key)}
+              >
+                <View style={{ position: 'relative' }}>
+                  <Icon size={22} color={active ? '#0F766E' : '#64748B'} strokeWidth={active ? 2.4 : 2} />
+                  {badge ? <View style={styles.tabDot} /> : null}
+                </View>
+                <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  boot: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#F8FAFC' },
+  safe: { flex: 1, backgroundColor: '#FFFFFF' },
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    paddingVertical: 8,
+  },
+  tabBtn: { flex: 1, alignItems: 'center', gap: 3 },
+  tabLabel: { fontSize: 11, fontWeight: '700', color: '#64748B' },
+  tabLabelActive: { color: '#0F766E', fontWeight: '900' },
+  tabDot: {
+    position: 'absolute',
+    top: -2,
+    right: -4,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#EA580C',
+  },
+});
