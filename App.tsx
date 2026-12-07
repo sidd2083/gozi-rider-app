@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  BackHandler,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -58,6 +60,48 @@ export default function App() {
   const [rider, setRider] = useState<Rider | null>(null);
   const [config, setConfig] = useState<RiderOpsConfig>(DEFAULT_CONFIG);
   const [activeTab, setActiveTab] = useState<TabKey>('home');
+  const [tabHistory, setTabHistory] = useState<TabKey[]>([]);
+
+  const navigateTab = (next: TabKey) => {
+    setActiveTab((cur) => {
+      if (cur !== next) {
+        setTabHistory((h) => [...h, cur]);
+      }
+      return next;
+    });
+  };
+
+  const handleBackRef = useRef<() => boolean>(() => false);
+  handleBackRef.current = () => {
+    if (!account || !rider) return false;
+    if (tabHistory.length > 0) {
+      const prev = tabHistory[tabHistory.length - 1];
+      setTabHistory((h) => h.slice(0, -1));
+      setActiveTab(prev);
+      return true;
+    }
+    if (activeTab !== 'home') {
+      setActiveTab('home');
+      return true;
+    }
+    Alert.alert(
+      'Exit Gozi Rider',
+      'Are you sure you want to close Gozi Rider?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Exit', style: 'destructive', onPress: () => BackHandler.exitApp() },
+      ],
+      { cancelable: true }
+    );
+    return true;
+  };
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () =>
+      handleBackRef.current()
+    );
+    return () => sub.remove();
+  }, []);
 
   const [assignments, setAssignments] = useState<RiderAssignment[]>([]);
   const [slots, setSlots] = useState<RiderSlot[]>([]);
@@ -232,9 +276,9 @@ export default function App() {
               activeAssignment={activeAssignment}
               todayBookings={todayBookings}
               todayOvertime={todayOvertime}
-              onOpenOrders={() => setActiveTab('orders')}
-              onOpenEarnings={() => setActiveTab('earnings')}
-              onOpenAccount={() => setActiveTab('account')}
+              onOpenOrders={() => navigateTab('orders')}
+              onOpenEarnings={() => navigateTab('earnings')}
+              onOpenAccount={() => navigateTab('account')}
             />
           )}
           {activeTab === 'orders' && (
@@ -284,7 +328,7 @@ export default function App() {
               <TouchableOpacity
                 key={key}
                 style={styles.tabBtn}
-                onPress={() => setActiveTab(key)}
+                onPress={() => navigateTab(key)}
               >
                 <View style={{ position: 'relative' }}>
                   <Icon size={22} color={active ? '#0F766E' : '#64748B'} strokeWidth={active ? 2.4 : 2} />
