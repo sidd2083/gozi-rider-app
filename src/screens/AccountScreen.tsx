@@ -121,8 +121,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
           </View>
           <Text style={styles.helperText}>
             Normal shift: {rider.shiftStartTime || config.defaultShiftStartTime} –{' '}
-            {rider.shiftEndTime || config.defaultShiftEndTime}. Approved overtime earns{' '}
-            {rider.overtimeRiderPct ?? config.overtimeRiderPct}% of delivery fee.
+            {rider.shiftEndTime || config.defaultShiftEndTime} (Rs. {config.payoutFullTimeMinRs ?? 20}–{config.payoutFullTimeMaxRs ?? 35}/order). Approved overtime pays Rs. 20–{config.payoutOvertimeMaxRs ?? 50}/order (Night 9–12: Rs. {config.payoutNightMinRs ?? 30}–{config.payoutNightMaxRs ?? 60}).
           </Text>
 
           <View style={styles.rowInputs}>
@@ -173,7 +172,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
             <Text style={styles.cardTitle}>Available Working Slots</Text>
           </View>
           <Text style={styles.helperText}>
-            Reserve a slot to go online and earn {rider.partTimeRiderPct ?? config.partTimeRiderPct}% of delivery charges.
+            Reserve a slot to go online and earn Rs. {config.payoutPartTimeMinRs ?? 20}–{config.payoutPartTimeMaxRs ?? 50}/order (Night 9–12: Rs. {config.payoutNightMinRs ?? 30}–{config.payoutNightMaxRs ?? 60}).
           </Text>
 
           {slots.length === 0 ? (

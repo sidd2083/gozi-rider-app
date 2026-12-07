@@ -175,9 +175,8 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
             ) : (
               <View style={styles.earnBadge}>
                 <Text style={styles.earnBadgeText}>
-                  {activeAssignment.riderType === 'FULL_TIME' && !activeAssignment.isOvertime
-                    ? 'Fixed Shift'
-                    : `Est. ${formatRs(activeAssignment.riderEstimatedEarning)}`}
+                  {activeAssignment.isNightShift ? 'Night ' : ''}
+                  Payout {formatRs(activeAssignment.riderEstimatedEarning)}
                 </Text>
               </View>
             )}

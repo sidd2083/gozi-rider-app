@@ -244,9 +244,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </Text>
           </View>
           <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Monthly Fixed Salary</Text>
+            <Text style={styles.infoLabel}>Monthly Base Salary</Text>
             <Text style={styles.infoVal}>
               {formatRs(rider.monthlySalary ?? config.defaultFullTimeSalary)}
+            </Text>
+          </View>
+          <View style={styles.infoRow}>
+            <Text style={styles.infoLabel}>Per-Order Pay</Text>
+            <Text style={styles.infoVal}>
+              Rs. {config.payoutFullTimeMinRs ?? 20}–{config.payoutFullTimeMaxRs ?? 35} (OT: Rs. 20–{config.payoutOvertimeMaxRs ?? 50})
             </Text>
           </View>
           <View style={styles.infoRow}>
@@ -286,9 +292,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </Text>
           </View>
           <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Your Delivery Share</Text>
+            <Text style={styles.infoLabel}>Order Payout Range</Text>
             <Text style={styles.infoVal}>
-              {rider.partTimeRiderPct ?? config.partTimeRiderPct}% of Delivery Fee
+              Rs. {config.payoutPartTimeMinRs ?? 20}–{config.payoutPartTimeMaxRs ?? 50} (Night 9-12: Rs. {config.payoutNightMinRs ?? 30}–{config.payoutNightMaxRs ?? 60})
             </Text>
           </View>
           <View style={styles.infoRow}>

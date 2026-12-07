@@ -59,6 +59,18 @@ export interface RiderOpsConfig {
   defaultWorkingDays: number[];
   overtimeRiderPct: number;
   partTimeRiderPct: number;
+  payoutBaseRs: number;
+  payoutPerKmAfter1KmRs: number;
+  payoutMaxDistanceBonusRs: number;
+  payoutFullTimeMinRs: number;
+  payoutFullTimeMaxRs: number;
+  payoutOvertimeMaxRs: number;
+  payoutPartTimeMinRs: number;
+  payoutPartTimeMaxRs: number;
+  nightShiftStartTime: string;
+  nightShiftEndTime: string;
+  payoutNightMinRs: number;
+  payoutNightMaxRs: number;
   assignmentAckTimeoutSeconds: number;
   missedAssignmentPenaltyRs: number;
   slotCancellationWindowMinutes: number;
@@ -104,7 +116,7 @@ export interface RiderAssignment {
   customerAddress: string;
   dropoffLat: number;
   dropoffLng: number;
-  deliveryCharge: number;
+  distanceKm?: number;
   riderEstimatedEarning: number;
   paymentMethod: 'cod' | 'online';
   codAmountToCollect: number;
@@ -121,6 +133,7 @@ export interface RiderAssignment {
   deliveryNote?: string;
   deliveryOtp?: string;
   isOvertime?: boolean;
+  isNightShift?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -221,5 +234,9 @@ export interface RiderHotspot {
   orderCount: number;
   demandLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'SURGE';
   radiusMeters: number;
+  isCustom?: boolean;
+  nearestRiderId?: string;
+  nearestRiderName?: string;
+  nearestRiderDistanceKm?: number;
   updatedAt: string;
 }

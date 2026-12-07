@@ -30,13 +30,25 @@ import {
 } from '../types/rider';
 
 export const DEFAULT_CONFIG: RiderOpsConfig = {
-  defaultFullTimeSalary: 22000,
+  defaultFullTimeSalary: 8000,
   defaultShiftStartTime: '09:00',
   defaultShiftEndTime: '18:00',
   defaultBreakMinutes: 45,
   defaultWorkingDays: [0, 1, 2, 3, 4, 5],
   overtimeRiderPct: 80,
   partTimeRiderPct: 90,
+  payoutBaseRs: 15,
+  payoutPerKmAfter1KmRs: 4,
+  payoutMaxDistanceBonusRs: 16,
+  payoutFullTimeMinRs: 20,
+  payoutFullTimeMaxRs: 35,
+  payoutOvertimeMaxRs: 50,
+  payoutPartTimeMinRs: 20,
+  payoutPartTimeMaxRs: 50,
+  nightShiftStartTime: '21:00',
+  nightShiftEndTime: '00:00',
+  payoutNightMinRs: 30,
+  payoutNightMaxRs: 60,
   assignmentAckTimeoutSeconds: 120,
   missedAssignmentPenaltyRs: 50,
   slotCancellationWindowMinutes: 60,
@@ -66,7 +78,7 @@ export function timeStringToMinutes(hhmm: string): number {
 
 export function isTimeWithinRange(nowMins: number, startHHMM: string, endHHMM: string): boolean {
   const s = timeStringToMinutes(startHHMM);
-  const e = timeStringToMinutes(endHHMM);
+  const e = endHHMM === '00:00' ? 24 * 60 : timeStringToMinutes(endHHMM);
   if (e >= s) return nowMins >= s && nowMins <= e;
   return nowMins >= s || nowMins <= e;
 }
@@ -411,19 +423,26 @@ export async function transitionAssignmentTx(params: {
     }
 
     if (params.nextStatus === 'DELIVERED') {
-      const charge = toSafeNumber(cur.deliveryCharge, 0);
       const isFt = (rider.riderType || 'PART_TIME') === 'FULL_TIME';
-      const pct = isFt
-        ? cur.isOvertime
-          ? toSafeNumber(rider.overtimeRiderPct, params.config.overtimeRiderPct)
-          : 0
-        : toSafeNumber(rider.partTimeRiderPct, params.config.partTimeRiderPct);
-      const riderAmount = pct > 0 ? Math.round((charge * pct) / 100) : 0;
-      const goziAmount = Math.max(0, charge - riderAmount);
+      const hourNow = new Date().getHours();
+      const isNight = Boolean(cur.isNightShift) || hourNow >= 21;
+      const minFloor = isNight ? toSafeNumber(params.config.payoutNightMinRs, 30) : 20;
+      const maxCap = isNight
+        ? toSafeNumber(params.config.payoutNightMaxRs, 60)
+        : isFt && !cur.isOvertime
+          ? toSafeNumber(params.config.payoutFullTimeMaxRs, 35)
+          : toSafeNumber(params.config.payoutPartTimeMaxRs, 50);
+      const fallbackAmt = Math.max(minFloor, Math.min(maxCap, 25));
+      const riderAmount =
+        toSafeNumber(cur.riderEstimatedEarning, 0) > 0
+          ? toSafeNumber(cur.riderEstimatedEarning, 0)
+          : fallbackAmt;
 
       if (riderAmount > 0) {
         const ledgerId = isFt
-          ? `OT_${cur.orderId}_${rider.id}`
+          ? cur.isOvertime
+            ? `OT_${cur.orderId}_${rider.id}`
+            : `FT_${cur.orderId}_${rider.id}`
           : `PT_${cur.orderId}_${rider.id}`;
         const ledgerRef = doc(db, 'riderFinancialLedger', ledgerId);
         const existing = await tx.get(ledgerRef);
@@ -432,12 +451,14 @@ export async function transitionAssignmentTx(params: {
             id: ledgerId,
             riderId: rider.id,
             orderNumber: cur.orderNumber,
-            entryType: isFt ? 'FULL_TIME_OVERTIME_SHARE' : 'PART_TIME_DELIVERY_SHARE',
-            grossDeliveryCharge: charge,
-            riderSharePct: pct,
-            goziSharePct: 100 - pct,
+            entryType:
+              isFt && cur.isOvertime ? 'FULL_TIME_OVERTIME_SHARE' : 'PART_TIME_DELIVERY_SHARE',
+            grossDeliveryCharge: 0,
+            riderSharePct: 0,
+            goziSharePct: 0,
             riderAmount,
-            goziAmount,
+            goziAmount: 0,
+            note: `${isNight ? 'Night Shift ' : ''}${cur.distanceKm ?? 1.5} km order payout`,
             date: today,
             createdAt: nowIso,
           };
@@ -446,7 +467,7 @@ export async function transitionAssignmentTx(params: {
       }
 
       let codIncrement = 0;
-      if (order.paymentMethod === 'cod' && cur.codAmountToCollect > 0) {
+      if (String(order.paymentMethod || '').toLowerCase() === 'cod' && cur.codAmountToCollect > 0) {
         const cashId = `COD_${cur.orderId}`;
         const cashRef = doc(db, 'riderCashLedger', cashId);
         const existingCash = await tx.get(cashRef);

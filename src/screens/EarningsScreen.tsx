@@ -114,10 +114,10 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
             </Text>
             <View style={styles.splitRow}>
               <Text style={styles.splitText}>
-                Overtime Share: {rider.overtimeRiderPct ?? config.overtimeRiderPct}%
+                Normal: Rs. {config.payoutFullTimeMinRs ?? 20}–{config.payoutFullTimeMaxRs ?? 35}/order
               </Text>
               <Text style={styles.splitText}>
-                Pending Overtime: {formatRs(rider.unpaidBalance || 0)}
+                Pending Pay: {formatRs(rider.unpaidBalance || 0)}
               </Text>
             </View>
           </>
@@ -127,7 +127,7 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
             <Text style={styles.subCaption}>Pending Payout Balance</Text>
             <View style={styles.splitRow}>
               <Text style={styles.splitText}>
-                Your Share: {rider.partTimeRiderPct ?? config.partTimeRiderPct}%
+                Per Order: Rs. {config.payoutPartTimeMinRs ?? 20}–{config.payoutPartTimeMaxRs ?? 50}
               </Text>
               <Text style={styles.splitText}>
                 Lifetime Earned: {formatRs(rider.totalEarnings || 0)}
@@ -206,7 +206,7 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
                 {f.orderNumber || f.entryType.replace(/_/g, ' ')}
               </Text>
               <Text style={styles.ledgerMeta}>
-                {f.date} • {f.riderSharePct}% of {formatRs(f.grossDeliveryCharge)}
+                {f.date} • {f.note || 'Completed Order Payout'}
               </Text>
             </View>
             <Text style={[styles.ledgerAmt, { color: '#0F766E' }]}>
