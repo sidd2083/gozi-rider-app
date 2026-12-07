@@ -152,9 +152,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
           <User size={18} color="#64748B" />
           <TextInput
             style={styles.input}
-            placeholder="Rider Username (e.g. ramesh_01)"
+            placeholder="Username or Email (e.g. ramesh_01)"
             autoCapitalize="none"
             autoCorrect={false}
+            keyboardType="email-address"
             value={username}
             onChangeText={setUsername}
           />

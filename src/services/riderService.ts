@@ -71,17 +71,37 @@ export function isTimeWithinRange(nowMins: number, startHHMM: string, endHHMM: s
   return nowMins >= s || nowMins <= e;
 }
 
-export function buildRiderAuthEmail(username: string): string {
-  const clean = username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+export function buildRiderAuthEmail(usernameOrEmail: string): string {
+  const trimmed = usernameOrEmail.trim().toLowerCase();
+  if (trimmed.includes('@')) {
+    return trimmed;
+  }
+  const clean = trimmed.replace(/[^a-z0-9._-]/g, '');
   return `${clean}@rider.gozi.app`;
 }
 
-export async function signInRiderWithUsername(username: string, password: string): Promise<{
+export async function signInRiderWithUsername(usernameOrEmail: string, password: string): Promise<{
   rider: Rider;
   account: RiderAccountMapping;
 }> {
-  const email = buildRiderAuthEmail(username);
-  const cred = await signInWithEmailAndPassword(auth, email, password);
+  const email = buildRiderAuthEmail(usernameOrEmail);
+  let cred;
+  try {
+    cred = await signInWithEmailAndPassword(auth, email, password);
+  } catch (err: any) {
+    const code = err?.code || '';
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      throw new Error(`Invalid username/email or password (${email}).`);
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Too many failed attempts. Please wait a minute and try again.');
+    }
+    throw new Error(err?.message || 'Authentication failed.');
+  }
 
   const accSnap = await getDoc(doc(db, 'riderAccounts', cred.user.uid));
   if (!accSnap.exists()) {
