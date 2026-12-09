@@ -423,6 +423,22 @@ export async function transitionAssignmentTx(params: {
     }
 
     if (params.nextStatus === 'DELIVERED') {
+      const otpRef = doc(db, 'orderOtps', cur.orderId);
+      const otpSnap = await tx.get(otpRef);
+      if (otpSnap.exists()) {
+        const otpDoc = otpSnap.data() as any;
+        if (!otpDoc.verified) {
+          const entered = String(params.deliveryOtp || '').trim();
+          if (!entered) {
+            throw new Error('Ask the customer for their 4-digit Delivery OTP before marking delivered.');
+          }
+          if (String(otpDoc.otp || '').trim() !== entered) {
+            throw new Error('Incorrect Customer Delivery OTP. Please check with the customer.');
+          }
+          tx.update(otpRef, { verified: true, verifiedAt: nowIso, updatedAt: nowIso });
+        }
+      }
+
       const isFt = (rider.riderType || 'PART_TIME') === 'FULL_TIME';
       const hourNow = new Date().getHours();
       const isNight = Boolean(cur.isNightShift) || hourNow >= 21;
@@ -503,6 +519,7 @@ export async function transitionAssignmentTx(params: {
         status: 'online',
         currentOrderId: null,
         currentAssignmentId: null,
+        lastDeliveryCompletedAt: nowIso,
         todayDeliveries: toSafeNumber(rider.todayDeliveries, 0) + 1,
         totalDeliveries: toSafeNumber(rider.totalDeliveries, 0) + 1,
         todayEarnings: toSafeNumber(rider.todayEarnings, 0) + riderAmount,

@@ -108,9 +108,11 @@ export interface RiderAssignment {
   riderName: string;
   riderPhone: string;
   riderType: RiderType;
+  vehicleType?: 'BIKE' | 'CYCLE';
   zone: string;
   shopNames: string[];
   pickupStops: PickupStop[];
+  pickupOtps?: Record<string, { otp: string; verified: boolean; verifiedAt?: string }>;
   customerName: string;
   customerPhone: string;
   customerAddress: string;

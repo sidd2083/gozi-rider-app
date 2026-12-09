@@ -225,6 +225,12 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
               <View style={{ flex: 1 }}>
                 <Text style={styles.stopName}>{stop.shopName}</Text>
                 <Text style={styles.stopAddr}>{stop.shopAddress || 'Hetauda'}</Text>
+                {activeAssignment.pickupOtps?.[stop.shopId]?.otp ? (
+                  <Text style={{ fontSize: 11, fontWeight: '900', color: '#0F766E', marginTop: 2 }}>
+                    Pickup OTP: {activeAssignment.pickupOtps[stop.shopId].otp}
+                    {activeAssignment.pickupOtps[stop.shopId].verified ? ' (Verified)' : ''}
+                  </Text>
+                ) : null}
               </View>
               {stop.shopPhone ? (
                 <TouchableOpacity style={styles.iconBtn} onPress={() => callPhone(stop.shopPhone)}>
