@@ -57,7 +57,8 @@
           "icon": "./assets/icon.png",
           "color": "#0F766E"
         }
-      ]
+      ],
+      "expo-status-bar"
     ],
     "owner": "sid-gozi007"
   }

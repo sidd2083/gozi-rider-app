@@ -37,6 +37,12 @@ export async function setupRiderNotifications(): Promise<string | null> {
   if (finalStatus !== 'granted') return null;
 
   try {
+    const expoRes = await Notifications.getExpoPushTokenAsync();
+    if (expoRes?.data) return expoRes.data;
+  } catch {
+    // Fallback to device token
+  }
+  try {
     const tokenRes = await Notifications.getDevicePushTokenAsync();
     return typeof tokenRes.data === 'string' ? tokenRes.data : null;
   } catch {
