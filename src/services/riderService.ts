@@ -176,28 +176,23 @@ export function canRiderGoOnline(params: {
   const type = rider.riderType || 'PART_TIME';
 
   if (type === 'FULL_TIME') {
+    const target = toSafeNumber((rider as any).dailyDeliveryTarget, 12);
+    const hitTarget = toSafeNumber(rider.todayDeliveries, 0) >= target;
     const workingDays = rider.workingDays || config.defaultWorkingDays;
     const start = rider.shiftStartTime || config.defaultShiftStartTime;
     const end = rider.shiftEndTime || config.defaultShiftEndTime;
 
     if (workingDays.includes(now.getDay()) && isTimeWithinRange(nowMins, start, end)) {
-      return { allowed: true, isOvertime: false };
+      return { allowed: true, isOvertime: hitTarget };
     }
 
-    const approvedOt = params.todayOvertime.find(
-      (ot) =>
-        (ot.status === 'approved' || ot.status === 'modified') &&
-        isTimeWithinRange(
-          nowMins,
-          ot.approvedStartTime || ot.requestedStartTime,
-          ot.approvedEndTime || ot.requestedEndTime
-        )
-    );
-    if (approvedOt) return { allowed: true, isOvertime: true };
+    if (hitTarget) {
+      return { allowed: true, isOvertime: true };
+    }
 
     return {
       allowed: false,
-      reason: `Outside your shift (${start} - ${end}). Request & get Overtime approved to go online.`,
+      reason: `Shift hours are ${start} - ${end}. Complete ${target} orders/day to unlock extra-order bonuses.`,
       isOvertime: false,
     };
   }

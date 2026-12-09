@@ -256,21 +256,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </Text>
           </View>
           <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Approved Overtime Today</Text>
+            <Text style={styles.infoLabel}>Daily Objective (12 Orders)</Text>
             <Text style={styles.infoVal}>
-              {approvedOtToday.length > 0
-                ? approvedOtToday
-                    .map(
-                      (o) =>
-                        `${o.approvedStartTime || o.requestedStartTime}-${o.approvedEndTime || o.requestedEndTime}`
-                    )
-                    .join(', ')
-                : 'None'}
+              {rider.todayDeliveries || 0} / {(rider as any).dailyDeliveryTarget ?? 12}
+              {(rider.todayDeliveries || 0) >= ((rider as any).dailyDeliveryTarget ?? 12)
+                ? ' (Bonus Unlocked!)'
+                : ''}
             </Text>
           </View>
 
           <TouchableOpacity style={styles.linkBtn} onPress={onOpenAccount}>
-            <Text style={styles.linkBtnText}>Request Extra Working Hours</Text>
+            <Text style={styles.linkBtnText}>View 12-Order Target & Shift Rules</Text>
             <ArrowRight size={15} color="#0F766E" />
           </TouchableOpacity>
         </View>

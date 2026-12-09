@@ -117,53 +117,15 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Clock size={18} color="#0F766E" />
-            <Text style={styles.cardTitle}>Request Extra Working Hours</Text>
+            <Text style={styles.cardTitle}>Daily 12-Order Objective</Text>
           </View>
           <Text style={styles.helperText}>
-            Normal shift: {rider.shiftStartTime || config.defaultShiftStartTime} –{' '}
-            {rider.shiftEndTime || config.defaultShiftEndTime} (Rs. {config.payoutFullTimeMinRs ?? 20}–{config.payoutFullTimeMaxRs ?? 35}/order). Approved overtime pays Rs. 20–{config.payoutOvertimeMaxRs ?? 50}/order (Night 9–12: Rs. {config.payoutNightMinRs ?? 30}–{config.payoutNightMaxRs ?? 60}).
+            Shift: {rider.shiftStartTime || config.defaultShiftStartTime} –{' '}
+            {rider.shiftEndTime || config.defaultShiftEndTime} • Today: {rider.todayDeliveries || 0} / {(rider as any).dailyDeliveryTarget ?? 12} orders completed.
           </Text>
-
-          <View style={styles.rowInputs}>
-            <TextInput
-              style={[styles.input, { flex: 1 }]}
-              placeholder="Start (HH:MM)"
-              value={otStart}
-              onChangeText={setOtStart}
-            />
-            <TextInput
-              style={[styles.input, { flex: 1 }]}
-              placeholder="End (HH:MM)"
-              value={otEnd}
-              onChangeText={setOtEnd}
-            />
-          </View>
-          <TextInput
-            style={styles.input}
-            placeholder="Reason (optional)"
-            value={otReason}
-            onChangeText={setOtReason}
-          />
-          <TouchableOpacity
-            style={styles.primaryBtn}
-            onPress={handleSubmitOvertime}
-            disabled={busyId === 'ot'}
-          >
-            <Text style={styles.primaryBtnText}>Submit Overtime Request</Text>
-          </TouchableOpacity>
-
-          {overtimeRequests.map((ot) => (
-            <View key={ot.id} style={styles.itemRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.itemTitle}>
-                  {ot.date} • {ot.approvedStartTime || ot.requestedStartTime} –{' '}
-                  {ot.approvedEndTime || ot.requestedEndTime}
-                </Text>
-                {ot.reviewNote ? <Text style={styles.itemSub}>{ot.reviewNote}</Text> : null}
-              </View>
-              <Text style={styles.statusPill}>{ot.status.toUpperCase()}</Text>
-            </View>
-          ))}
+          <Text style={styles.helperText}>
+            No overtime request needed! Orders 1–12 earn Rs. {config.payoutFullTimeMinRs ?? 20}–{config.payoutFullTimeMaxRs ?? 35}/order + monthly salary. After completing 12 orders, extra orders automatically earn Rs. 20–{config.payoutOvertimeMaxRs ?? 50}/order (Night 9–12: Rs. {config.payoutNightMinRs ?? 30}–{config.payoutNightMaxRs ?? 60}).
+          </Text>
         </View>
       ) : (
         <View style={styles.card}>
