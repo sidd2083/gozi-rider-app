@@ -178,47 +178,87 @@ export default function App() {
         }
       }),
       onSnapshot(
-        query(
-          collection(db, 'riderAssignments'),
-          where('riderId', '==', riderId),
-          orderBy('createdAt', 'desc'),
-          limit(20)
-        ),
+        query(collection(db, 'riderAssignments'), where('riderId', '==', riderId)),
         (snap) => {
-          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>) }));
+          const list = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>) }))
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+            .slice(0, 25);
           setAssignments(list);
 
           const pending = list.find((a) => a.status === 'PENDING_ACK');
           if (pending && alertedAssignmentIdRef.current !== pending.id) {
             alertedAssignmentIdRef.current = pending.id;
             triggerLoudAssignmentAlert(pending.orderNumber, pending.shopNames[0] || 'Gozi Shop');
-            setActiveTab('orders');
+            navigateTab('orders');
           }
-        }
+        },
+        (err) => console.warn('riderAssignments listener error:', err)
       ),
       onSnapshot(
-        query(collection(db, 'riderSlots'), where('date', '>=', today), orderBy('date', 'asc'), limit(25)),
-        (snap) => setSlots(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderSlot, 'id'>) })))
+        query(collection(db, 'riderSlots'), where('date', '>=', today)),
+        (snap) =>
+          setSlots(
+            snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<RiderSlot, 'id'>) }))
+              .sort((a, b) => (a.date || '').localeCompare(b.date || ''))
+              .slice(0, 25)
+          ),
+        (err) => console.warn('riderSlots listener error:', err)
       ),
       onSnapshot(
-        query(collection(db, 'riderSlotBookings'), where('riderId', '==', riderId), where('date', '>=', today)),
-        (snap) => setBookings(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderSlotBooking, 'id'>) })))
+        query(collection(db, 'riderSlotBookings'), where('riderId', '==', riderId)),
+        (snap) =>
+          setBookings(
+            snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<RiderSlotBooking, 'id'>) }))
+              .filter((b) => (b.date || '') >= today)
+          ),
+        (err) => console.warn('riderSlotBookings listener error:', err)
       ),
       onSnapshot(
-        query(collection(db, 'riderOvertimeRequests'), where('riderId', '==', riderId), orderBy('createdAt', 'desc'), limit(10)),
-        (snap) => setOvertimeRequests(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderOvertimeRequest, 'id'>) })))
+        query(collection(db, 'riderOvertimeRequests'), where('riderId', '==', riderId)),
+        (snap) =>
+          setOvertimeRequests(
+            snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<RiderOvertimeRequest, 'id'>) }))
+              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+              .slice(0, 10)
+          ),
+        (err) => console.warn('riderOvertimeRequests listener error:', err)
       ),
       onSnapshot(
-        query(collection(db, 'riderFinancialLedger'), where('riderId', '==', riderId), orderBy('createdAt', 'desc'), limit(20)),
-        (snap) => setFinancialLedger(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderFinancialLedgerEntry, 'id'>) })))
+        query(collection(db, 'riderFinancialLedger'), where('riderId', '==', riderId)),
+        (snap) =>
+          setFinancialLedger(
+            snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<RiderFinancialLedgerEntry, 'id'>) }))
+              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+              .slice(0, 20)
+          ),
+        (err) => console.warn('riderFinancialLedger listener error:', err)
       ),
       onSnapshot(
-        query(collection(db, 'riderCashLedger'), where('riderId', '==', riderId), orderBy('createdAt', 'desc'), limit(20)),
-        (snap) => setCashLedger(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderCashLedgerEntry, 'id'>) })))
+        query(collection(db, 'riderCashLedger'), where('riderId', '==', riderId)),
+        (snap) =>
+          setCashLedger(
+            snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<RiderCashLedgerEntry, 'id'>) }))
+              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+              .slice(0, 20)
+          ),
+        (err) => console.warn('riderCashLedger listener error:', err)
       ),
       onSnapshot(
-        query(collection(db, 'riderPenalties'), where('riderId', '==', riderId), orderBy('createdAt', 'desc'), limit(15)),
-        (snap) => setPenalties(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderPenalty, 'id'>) })))
+        query(collection(db, 'riderPenalties'), where('riderId', '==', riderId)),
+        (snap) =>
+          setPenalties(
+            snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<RiderPenalty, 'id'>) }))
+              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+              .slice(0, 15)
+          ),
+        (err) => console.warn('riderPenalties listener error:', err)
       ),
       onSnapshot(collection(db, 'riderHotspots'), (snap) => {
         setHotspots(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RiderHotspot, 'id'>) })));
