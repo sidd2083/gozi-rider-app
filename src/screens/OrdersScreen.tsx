@@ -20,6 +20,8 @@ import {
   Phone,
   Store,
 } from 'lucide-react-native';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from '../config/firebase';
 import { SlideToConfirm } from '../components/SlideToConfirm';
 import { formatRs, transitionAssignmentTx } from '../services/riderService';
 import { RiderAssignment, RiderOpsConfig } from '../types/rider';
@@ -51,6 +53,33 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
   const [deliveryNote, setDeliveryNote] = useState('');
   const [failModalOpen, setFailModalOpen] = useState(false);
   const [failReason, setFailReason] = useState('Customer unreachable by phone');
+  const [liveSubOrders, setLiveSubOrders] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (!activeAssignment?.orderId) {
+      setLiveSubOrders([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'subOrders'), where('parentOrderId', '==', activeAssignment.orderId)),
+      (snap) => {
+        const subs = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status))
+          .sort((a, b) => (a.stopOrder || 0) - (b.stopOrder || 0));
+        setLiveSubOrders(subs);
+      }
+    );
+    return () => unsub();
+  }, [activeAssignment?.orderId]);
+
+  const allShopsOtpVerified =
+    liveSubOrders.length > 0 ? liveSubOrders.every((s) => Boolean(s.pickupOtpVerified)) : false;
+  const parentPickupOtp =
+    activeAssignment?.parentPickupOtp ||
+    liveSubOrders[0]?.pickupOtp ||
+    (activeAssignment?.pickupOtps ? Object.values(activeAssignment.pickupOtps)[0]?.otp : '') ||
+    '';
 
   useEffect(() => {
     if (!activeAssignment || activeAssignment.status !== 'PENDING_ACK') {
@@ -135,9 +164,14 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
       case 'ARRIVED_AT_SHOP':
         return (
           <SlideToConfirm
-            label="Slide: Picked Up Order"
+            label={
+              allShopsOtpVerified
+                ? 'ALL ITEMS PICKED UP → OUT FOR DELIVERY'
+                : 'Locked: Waiting for All Shops OTP Verification'
+            }
             color="#7C3AED"
             loading={updating}
+            disabled={!allShopsOtpVerified}
             onConfirm={() => handleSlideNext('PICKED_UP')}
           />
         );
@@ -202,7 +236,31 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
           </View>
 
           {/* Pickup Stops */}
-          <Text style={styles.blockTitle}>Pickup Stop(s)</Text>
+          {parentPickupOtp && ['READY', 'ARRIVED_AT_SHOP'].includes(activeAssignment.status) ? (
+            <View style={{
+              marginTop: 12,
+              backgroundColor: '#F0FDFA',
+              borderColor: '#5EEAD4',
+              borderWidth: 1.5,
+              borderRadius: 14,
+              padding: 12,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 11, fontWeight: '900', color: '#0F766E' }}>PARENT PICKUP OTP</Text>
+                <Text style={{ fontSize: 11, color: '#115E59' }}>
+                  Show this 6-digit code to each shop at pickup
+                </Text>
+              </View>
+              <Text style={{ fontSize: 22, fontWeight: '900', color: '#0F766E', letterSpacing: 3 }}>
+                {parentPickupOtp}
+              </Text>
+            </View>
+          ) : null}
+
+          <Text style={styles.blockTitle}>Pickup Stop(s) ({liveSubOrders.length || activeAssignment.pickupStops?.length || 1})</Text>
           {(activeAssignment.pickupStops?.length
             ? activeAssignment.pickupStops
             : [
@@ -217,20 +275,20 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
                   status: 'PACKED',
                 },
               ]
-          ).map((stop, idx) => (
+          ).map((stop, idx) => {
+            const matchedSub = liveSubOrders.find((s) => s.shopId === stop.shopId);
+            const verified = Boolean(matchedSub?.pickupOtpVerified ?? activeAssignment.pickupOtps?.[stop.shopId]?.verified);
+            return (
             <View key={stop.subOrderId || idx} style={styles.stopBox}>
               <View style={styles.stopIcon}>
                 <Store size={18} color="#0F766E" />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.stopName}>{stop.shopName}</Text>
+                <Text style={styles.stopName}>{idx + 1}. {stop.shopName}</Text>
                 <Text style={styles.stopAddr}>{stop.shopAddress || 'Hetauda'}</Text>
-                {activeAssignment.pickupOtps?.[stop.shopId]?.otp ? (
-                  <Text style={{ fontSize: 11, fontWeight: '900', color: '#0F766E', marginTop: 2 }}>
-                    Pickup OTP: {activeAssignment.pickupOtps[stop.shopId].otp}
-                    {activeAssignment.pickupOtps[stop.shopId].verified ? ' (Verified)' : ''}
-                  </Text>
-                ) : null}
+                <Text style={{ fontSize: 11, fontWeight: '900', color: verified ? '#059669' : '#D97706', marginTop: 2 }}>
+                  {verified ? 'OTP Verified ✓' : 'Waiting for Shop OTP Verification'}
+                </Text>
               </View>
               {stop.shopPhone ? (
                 <TouchableOpacity style={styles.iconBtn} onPress={() => callPhone(stop.shopPhone)}>
@@ -245,7 +303,8 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
                 <Text style={styles.navBtnText}>Map</Text>
               </TouchableOpacity>
             </View>
-          ))}
+            );
+          })}
 
           {/* Customer Dropoff */}
           <Text style={styles.blockTitle}>Customer Dropoff</Text>

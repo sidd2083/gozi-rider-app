@@ -124,7 +124,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
             {rider.shiftEndTime || config.defaultShiftEndTime} • Today: {rider.todayDeliveries || 0} / {(rider as any).dailyDeliveryTarget ?? 12} orders completed.
           </Text>
           <Text style={styles.helperText}>
-            No overtime request needed! Orders 1–12 earn Rs. {config.payoutFullTimeMinRs ?? 20}–{config.payoutFullTimeMaxRs ?? 35}/order + monthly salary. After completing 12 orders, extra orders automatically earn Rs. 20–{config.payoutOvertimeMaxRs ?? 50}/order (Night 9–12: Rs. {config.payoutNightMinRs ?? 30}–{config.payoutNightMaxRs ?? 60}).
+            Complete 12 parent deliveries per day toward your daily objective. Extra completed deliveries after your objective automatically qualify for additional delivery incentives.
           </Text>
         </View>
       ) : (
@@ -134,7 +134,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
             <Text style={styles.cardTitle}>Available Working Slots</Text>
           </View>
           <Text style={styles.helperText}>
-            Reserve a slot to go online and earn Rs. {config.payoutPartTimeMinRs ?? 20}–{config.payoutPartTimeMaxRs ?? 50}/order (Night 9–12: Rs. {config.payoutNightMinRs ?? 30}–{config.payoutNightMaxRs ?? 60}).
+            Book one active shift to go online. You can book your next shift once your current shift is completed.
           </Text>
 
           {slots.length === 0 ? (

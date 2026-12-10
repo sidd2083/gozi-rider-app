@@ -114,10 +114,10 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
             </Text>
             <View style={styles.splitRow}>
               <Text style={styles.splitText}>
-                Normal: Rs. {config.payoutFullTimeMinRs ?? 20}–{config.payoutFullTimeMaxRs ?? 35}/order
+                Today Deliveries: {rider.todayDeliveries || 0} / 12
               </Text>
               <Text style={styles.splitText}>
-                Pending Pay: {formatRs(rider.unpaidBalance || 0)}
+                Pending Incentives: {formatRs(rider.unpaidBalance || 0)}
               </Text>
             </View>
           </>
@@ -127,7 +127,7 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
             <Text style={styles.subCaption}>Pending Payout Balance</Text>
             <View style={styles.splitRow}>
               <Text style={styles.splitText}>
-                Per Order: Rs. {config.payoutPartTimeMinRs ?? 20}–{config.payoutPartTimeMaxRs ?? 50}
+                Today Deliveries: {rider.todayDeliveries || 0}
               </Text>
               <Text style={styles.splitText}>
                 Lifetime Earned: {formatRs(rider.totalEarnings || 0)}
@@ -137,13 +137,13 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
         )}
       </View>
 
-      {/* Separate CASH TO DEPOSIT TO GOZI */}
+      {/* Separate Remittance Card */}
       <View style={styles.cashBox}>
         <View style={styles.cashHeader}>
           <Banknote size={22} color="#B45309" />
           <View style={{ flex: 1 }}>
-            <Text style={styles.cashLabel}>CASH TO DEPOSIT TO GOZI</Text>
-            <Text style={styles.cashSub}>Separate from your earnings • COD collected</Text>
+            <Text style={styles.cashLabel}>OUTSTANDING REMITTANCE TO GOZI</Text>
+            <Text style={styles.cashSub}>Customer money collected on behalf of Gozi</Text>
           </View>
           <Text style={styles.cashAmount}>{formatRs(rider.cashToDeposit || 0)}</Text>
         </View>
@@ -155,7 +155,7 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
             setDepositModal(true);
           }}
         >
-          <Text style={styles.depositBtnText}>Declare Cash Deposit</Text>
+          <Text style={styles.depositBtnText}>REQUEST REMITTANCE CONFIRMATION</Text>
         </TouchableOpacity>
       </View>
 

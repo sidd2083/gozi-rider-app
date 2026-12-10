@@ -214,9 +214,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <Banknote size={22} color="#B45309" />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={styles.cashTitle}>CASH TO DEPOSIT TO GOZI</Text>
+          <Text style={styles.cashTitle}>OUTSTANDING REMITTANCE TO GOZI</Text>
           <Text style={styles.cashValue}>{formatRs(rider.cashToDeposit || 0)}</Text>
-          <Text style={styles.cashHint}>COD collected from customers • Tap to deposit</Text>
+          <Text style={styles.cashHint}>Customer money collected • Tap to request remittance confirmation</Text>
         </View>
         <ArrowRight size={18} color="#B45309" />
       </TouchableOpacity>
@@ -250,17 +250,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </Text>
           </View>
           <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Per-Order Pay</Text>
-            <Text style={styles.infoVal}>
-              Rs. {config.payoutFullTimeMinRs ?? 20}–{config.payoutFullTimeMaxRs ?? 35} (OT: Rs. 20–{config.payoutOvertimeMaxRs ?? 50})
-            </Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Daily Objective (12 Orders)</Text>
+            <Text style={styles.infoLabel}>Daily Objective (12 Deliveries)</Text>
             <Text style={styles.infoVal}>
               {rider.todayDeliveries || 0} / {(rider as any).dailyDeliveryTarget ?? 12}
               {(rider.todayDeliveries || 0) >= ((rider as any).dailyDeliveryTarget ?? 12)
-                ? ' (Bonus Unlocked!)'
+                ? ' (Objective Complete!)'
                 : ''}
             </Text>
           </View>

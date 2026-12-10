@@ -112,6 +112,7 @@ export interface RiderAssignment {
   zone: string;
   shopNames: string[];
   pickupStops: PickupStop[];
+  parentPickupOtp?: string;
   pickupOtps?: Record<string, { otp: string; verified: boolean; verifiedAt?: string }>;
   customerName: string;
   customerPhone: string;

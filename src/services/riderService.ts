@@ -30,9 +30,9 @@ import {
 } from '../types/rider';
 
 export const DEFAULT_CONFIG: RiderOpsConfig = {
-  defaultFullTimeSalary: 8000,
-  defaultShiftStartTime: '09:00',
-  defaultShiftEndTime: '18:00',
+  defaultFullTimeSalary: 15000,
+  defaultShiftStartTime: '10:00',
+  defaultShiftEndTime: '21:00',
   defaultBreakMinutes: 45,
   defaultWorkingDays: [0, 1, 2, 3, 4, 5],
   overtimeRiderPct: 80,
@@ -239,7 +239,24 @@ export async function bookSlotTx(params: {
   riderName: string;
 }): Promise<void> {
   const nowIso = new Date().toISOString();
+  const today = todayDateString();
   const bookingId = `${params.slotId}_${params.riderId}`;
+
+  // Phase 10: Prevent booking a second shift while an active shift is booked
+  const activeSnap = await getDocs(
+    query(
+      collection(db, 'riderSlotBookings'),
+      where('riderId', '==', params.riderId),
+      where('status', '==', 'BOOKED')
+    )
+  );
+  const hasIncomplete = activeSnap.docs.some((d) => {
+    const b = d.data() as RiderSlotBooking;
+    return b.slotId !== params.slotId && b.date >= today;
+  });
+  if (hasIncomplete) {
+    throw new Error('Complete or cancel your current booked shift before booking another.');
+  }
 
   await runTransaction(db, async (tx) => {
     const slotRef = doc(db, 'riderSlots', params.slotId);
@@ -397,6 +414,17 @@ export async function transitionAssignmentTx(params: {
     tx.update(aRef, patch);
 
     if (params.nextStatus === 'PICKED_UP') {
+      const subSnaps = await Promise.all(subIds.map((sid) => tx.get(doc(db, 'subOrders', sid))));
+      const activeSubs = subSnaps
+        .filter((s) => s.exists())
+        .map((s) => s.data() as any)
+        .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status));
+      const unverified = activeSubs.find((s) => !s.pickupOtpVerified);
+      if (unverified) {
+        throw new Error(
+          `Wait for "${unverified.shopName}" to verify your 6-digit Pickup OTP first.`
+        );
+      }
       tx.update(orderRef, { status: 'out_for_delivery', updatedAt: nowIso });
       for (const sid of subIds) {
         tx.update(doc(db, 'subOrders', sid), { status: 'PICKED_UP', pickedUpAt: nowIso, updatedAt: nowIso });
