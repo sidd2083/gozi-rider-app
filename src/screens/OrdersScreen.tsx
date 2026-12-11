@@ -13,7 +13,7 @@ import {
 import {
   AlertTriangle,
   CheckCircle2,
-  Clock,
+  Lock,
   MapPin,
   Navigation,
   PackageCheck,
@@ -30,6 +30,7 @@ interface OrdersScreenProps {
   activeAssignment: RiderAssignment | null;
   recentAssignments: RiderAssignment[];
   config: RiderOpsConfig;
+  onOpenMap: () => void;
 }
 
 function openGoogleMaps(lat: number, lng: number, label: string) {
@@ -46,9 +47,9 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
   activeAssignment,
   recentAssignments,
   config,
+  onOpenMap,
 }) => {
   const [updating, setUpdating] = useState(false);
-  const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [deliveryOtp, setDeliveryOtp] = useState('');
   const [deliveryNote, setDeliveryNote] = useState('');
   const [failModalOpen, setFailModalOpen] = useState(false);
@@ -75,30 +76,14 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
 
   const allShopsOtpVerified =
     liveSubOrders.length > 0 ? liveSubOrders.every((s) => Boolean(s.pickupOtpVerified)) : false;
+
   const parentPickupOtp =
     activeAssignment?.parentPickupOtp ||
     liveSubOrders[0]?.pickupOtp ||
     (activeAssignment?.pickupOtps ? Object.values(activeAssignment.pickupOtps)[0]?.otp : '') ||
     '';
 
-  useEffect(() => {
-    if (!activeAssignment || activeAssignment.status !== 'PENDING_ACK') {
-      setSecondsLeft(0);
-      return;
-    }
-    const tick = () => {
-      const diff = Math.max(
-        0,
-        Math.floor((new Date(activeAssignment.acknowledgementDeadlineAt).getTime() - Date.now()) / 1000)
-      );
-      setSecondsLeft(diff);
-    };
-    tick();
-    const timer = setInterval(tick, 1000);
-    return () => clearInterval(timer);
-  }, [activeAssignment]);
-
-  const handleSlideNext = async (
+  const handleTransition = async (
     nextStatus: 'READY' | 'ARRIVED_AT_SHOP' | 'PICKED_UP' | 'DELIVERED'
   ) => {
     if (!activeAssignment) return;
@@ -111,6 +96,9 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
         deliveryOtp: deliveryOtp.trim() || undefined,
         deliveryNote: deliveryNote.trim() || undefined,
       });
+      if (nextStatus === 'READY') {
+        onOpenMap();
+      }
       if (nextStatus === 'DELIVERED') {
         setDeliveryOtp('');
         setDeliveryNote('');
@@ -134,89 +122,120 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
       });
       setFailModalOpen(false);
     } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Could not mark failed.');
+      Alert.alert('Error', err?.message || 'Could not report issue.');
     } finally {
       setUpdating(false);
     }
   };
 
-  const renderSlideAction = () => {
+  const renderPrimaryAction = () => {
     if (!activeAssignment) return null;
-    switch (activeAssignment.status) {
-      case 'PENDING_ACK':
-        return (
-          <SlideToConfirm
-            label="Slide to Accept Order (READY)"
-            color="#EA580C"
-            loading={updating}
-            onConfirm={() => handleSlideNext('READY')}
-          />
-        );
-      case 'READY':
-        return (
-          <SlideToConfirm
-            label="Slide: Arrived at Shop"
-            color="#0284C7"
-            loading={updating}
-            onConfirm={() => handleSlideNext('ARRIVED_AT_SHOP')}
-          />
-        );
-      case 'ARRIVED_AT_SHOP':
-        return (
+    if (activeAssignment.status === 'ASSIGNED' || activeAssignment.status === 'PENDING_ACK') {
+      return (
+        <View style={{ gap: 10 }}>
+          <TouchableOpacity
+            style={styles.readyBigBtn}
+            disabled={updating}
+            onPress={() => handleTransition('READY')}
+          >
+            <Navigation size={20} color="#FFFFFF" />
+            <Text style={styles.readyBigBtnText}>
+              {updating ? 'Starting Route...' : 'READY — OPEN NAVIGATION'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    if (activeAssignment.status === 'READY' || activeAssignment.status === 'ARRIVED_AT_SHOP') {
+      return (
+        <View style={{ gap: 10 }}>
+          {activeAssignment.status === 'READY' ? (
+            <SlideToConfirm
+              label="Slide: Arrived at Pickup Shop"
+              color="#0284C7"
+              loading={updating}
+              onConfirm={() => handleTransition('ARRIVED_AT_SHOP')}
+            />
+          ) : null}
+
           <SlideToConfirm
             label={
               allShopsOtpVerified
                 ? 'ALL ITEMS PICKED UP → OUT FOR DELIVERY'
-                : 'Locked: Waiting for All Shops OTP Verification'
+                : 'Locked Until Every Shop Verifies Pickup OTP'
             }
             color="#7C3AED"
             loading={updating}
             disabled={!allShopsOtpVerified}
-            onConfirm={() => handleSlideNext('PICKED_UP')}
+            onConfirm={() => handleTransition('PICKED_UP')}
           />
-        );
-      case 'PICKED_UP':
-        return (
+
+          {allShopsOtpVerified ? (
+            <TouchableOpacity
+              style={styles.accessibleFallbackBtn}
+              disabled={updating}
+              onPress={() => handleTransition('PICKED_UP')}
+            >
+              <Text style={styles.accessibleFallbackText}>
+                Confirm All Items Picked Up → Out For Delivery
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={styles.lockHint}>
+              <Lock size={14} color="#64748B" />
+              <Text style={styles.lockHintText}>
+                Every pickup stop must enter your 6-digit Pickup OTP independently to unlock.
+              </Text>
+            </View>
+          )}
+        </View>
+      );
+    }
+
+    if (activeAssignment.status === 'PICKED_UP') {
+      return (
+        <View style={{ gap: 10 }}>
           <SlideToConfirm
-            label="Slide: Mark Delivered"
+            label="Slide: Verify OTP & Mark Delivered"
             color="#059669"
             loading={updating}
-            onConfirm={() => handleSlideNext('DELIVERED')}
+            onConfirm={() => handleTransition('DELIVERED')}
           />
-        );
-      default:
-        return null;
+          <TouchableOpacity
+            style={[styles.accessibleFallbackBtn, { backgroundColor: '#059669' }]}
+            disabled={updating}
+            onPress={() => handleTransition('DELIVERED')}
+          >
+            <Text style={styles.accessibleFallbackText}>Confirm Delivered</Text>
+          </TouchableOpacity>
+        </View>
+      );
     }
+    return null;
   };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       {activeAssignment ? (
         <View style={styles.activeCard}>
-          {/* Header & Timer */}
           <View style={styles.headerRow}>
             <View>
-              <Text style={styles.orderTag}>ORDER {activeAssignment.orderNumber}</Text>
-              <Text style={styles.statusText}>{activeAssignment.status.replace(/_/g, ' ')}</Text>
+              <Text style={styles.orderTag}>ORDER #{activeAssignment.orderNumber}</Text>
+              <Text style={styles.statusText}>
+                {activeAssignment.status === 'ASSIGNED' || activeAssignment.status === 'PENDING_ACK'
+                  ? 'ASSIGNED TO YOU'
+                  : activeAssignment.status.replace(/_/g, ' ')}
+              </Text>
             </View>
-            {activeAssignment.status === 'PENDING_ACK' ? (
-              <View style={styles.timerBadge}>
-                <Clock size={14} color="#B91C1C" />
-                <Text style={styles.timerText}>
-                  {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
-                </Text>
-              </View>
-            ) : (
-              <View style={styles.earnBadge}>
-                <Text style={styles.earnBadgeText}>
-                  {activeAssignment.isNightShift ? 'Night ' : ''}
-                  Payout {formatRs(activeAssignment.riderEstimatedEarning)}
-                </Text>
-              </View>
-            )}
+
+            <TouchableOpacity style={styles.mapQuickBtn} onPress={onOpenMap}>
+              <Navigation size={15} color="#FFFFFF" />
+              <Text style={styles.mapQuickText}>Live Map</Text>
+            </TouchableOpacity>
           </View>
 
-          {/* Payment Collection Alert */}
+          {/* Payment Banner */}
           <View
             style={[
               styles.paymentBanner,
@@ -230,37 +249,30 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
               ]}
             >
               {activeAssignment.paymentMethod === 'cod'
-                ? `COLLECT CASH ON DELIVERY: ${formatRs(activeAssignment.codAmountToCollect)}`
-                : 'PAID ONLINE — DO NOT COLLECT CASH'}
+                ? `COLLECT CASH FROM CUSTOMER: ${formatRs(activeAssignment.codAmountToCollect)}`
+                : 'PREPAID ONLINE — DO NOT COLLECT CASH'}
             </Text>
           </View>
 
-          {/* Pickup Stops */}
-          {parentPickupOtp && ['READY', 'ARRIVED_AT_SHOP'].includes(activeAssignment.status) ? (
-            <View style={{
-              marginTop: 12,
-              backgroundColor: '#F0FDFA',
-              borderColor: '#5EEAD4',
-              borderWidth: 1.5,
-              borderRadius: 14,
-              padding: 12,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}>
+          {/* Single 6-Digit Parent Order Pickup OTP */}
+          {parentPickupOtp &&
+          ['ASSIGNED', 'PENDING_ACK', 'READY', 'ARRIVED_AT_SHOP'].includes(activeAssignment.status) ? (
+            <View style={styles.otpBanner}>
               <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 11, fontWeight: '900', color: '#0F766E' }}>PARENT PICKUP OTP</Text>
-                <Text style={{ fontSize: 11, color: '#115E59' }}>
-                  Show this 6-digit code to each shop at pickup
+                <Text style={styles.otpBannerTitle}>PARENT ORDER PICKUP OTP</Text>
+                <Text style={styles.otpBannerSub}>
+                  Show this 6-digit code at each shop stop below
                 </Text>
               </View>
-              <Text style={{ fontSize: 22, fontWeight: '900', color: '#0F766E', letterSpacing: 3 }}>
-                {parentPickupOtp}
-              </Text>
+              <Text style={styles.otpCodeText}>{parentPickupOtp}</Text>
             </View>
           ) : null}
 
-          <Text style={styles.blockTitle}>Pickup Stop(s) ({liveSubOrders.length || activeAssignment.pickupStops?.length || 1})</Text>
+          {/* Dynamic Backend-Sequenced Pickup Stops */}
+          <Text style={styles.blockTitle}>
+            Pickup Sequence ({liveSubOrders.length || activeAssignment.pickupStops?.length || 1} Stop
+            {(liveSubOrders.length || activeAssignment.pickupStops?.length || 1) > 1 ? 's' : ''})
+          </Text>
           {(activeAssignment.pickupStops?.length
             ? activeAssignment.pickupStops
             : [
@@ -277,37 +289,48 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
               ]
           ).map((stop, idx) => {
             const matchedSub = liveSubOrders.find((s) => s.shopId === stop.shopId);
-            const verified = Boolean(matchedSub?.pickupOtpVerified ?? activeAssignment.pickupOtps?.[stop.shopId]?.verified);
+            const verified = Boolean(
+              matchedSub?.pickupOtpVerified ?? activeAssignment.pickupOtps?.[stop.shopId]?.verified
+            );
             return (
-            <View key={stop.subOrderId || idx} style={styles.stopBox}>
-              <View style={styles.stopIcon}>
-                <Store size={18} color="#0F766E" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.stopName}>{idx + 1}. {stop.shopName}</Text>
-                <Text style={styles.stopAddr}>{stop.shopAddress || 'Hetauda'}</Text>
-                <Text style={{ fontSize: 11, fontWeight: '900', color: verified ? '#059669' : '#D97706', marginTop: 2 }}>
-                  {verified ? 'OTP Verified ✓' : 'Waiting for Shop OTP Verification'}
-                </Text>
-              </View>
-              {stop.shopPhone ? (
-                <TouchableOpacity style={styles.iconBtn} onPress={() => callPhone(stop.shopPhone)}>
-                  <Phone size={16} color="#0F766E" />
+              <View key={stop.subOrderId || idx} style={styles.stopBox}>
+                <View style={[styles.stopIcon, verified && { backgroundColor: '#DCFCE7' }]}>
+                  <Store size={18} color={verified ? '#15803D' : '#0F766E'} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.stopName}>
+                    Stop {idx + 1}: {stop.shopName}
+                  </Text>
+                  <Text style={styles.stopAddr}>{stop.shopAddress || 'Hetauda'}</Text>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '800',
+                      color: verified ? '#15803D' : '#D97706',
+                      marginTop: 2,
+                    }}
+                  >
+                    {verified ? 'OTP Verified ✓' : 'Waiting for Shop Verification'}
+                  </Text>
+                </View>
+                {stop.shopPhone ? (
+                  <TouchableOpacity style={styles.iconBtn} onPress={() => callPhone(stop.shopPhone)}>
+                    <Phone size={16} color="#0F766E" />
+                  </TouchableOpacity>
+                ) : null}
+                <TouchableOpacity
+                  style={styles.navBtn}
+                  onPress={() => openGoogleMaps(stop.lat, stop.lng, stop.shopName)}
+                >
+                  <Navigation size={14} color="#FFFFFF" />
+                  <Text style={styles.navBtnText}>Maps</Text>
                 </TouchableOpacity>
-              ) : null}
-              <TouchableOpacity
-                style={styles.navBtn}
-                onPress={() => openGoogleMaps(stop.lat, stop.lng, stop.shopName)}
-              >
-                <Navigation size={15} color="#FFFFFF" />
-                <Text style={styles.navBtnText}>Map</Text>
-              </TouchableOpacity>
-            </View>
+              </View>
             );
           })}
 
-          {/* Customer Dropoff */}
-          <Text style={styles.blockTitle}>Customer Dropoff</Text>
+          {/* Customer Destination */}
+          <Text style={styles.blockTitle}>Final Destination: Customer</Text>
           <View style={styles.stopBox}>
             <View style={[styles.stopIcon, { backgroundColor: '#FEF3C7' }]}>
               <MapPin size={18} color="#B45309" />
@@ -332,85 +355,80 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
                 )
               }
             >
-              <Navigation size={15} color="#FFFFFF" />
+              <Navigation size={14} color="#FFFFFF" />
               <Text style={styles.navBtnText}>Go</Text>
             </TouchableOpacity>
           </View>
 
-          {/* Optional Proof / Note on Picked Up */}
+          {/* Customer Delivery OTP Input */}
           {activeAssignment.status === 'PICKED_UP' ? (
             <View style={styles.proofBox}>
+              <Text style={styles.otpPromptLabel}>Customer Delivery Verification</Text>
               <TextInput
                 style={styles.smallInput}
-                placeholder="Optional OTP / Handover Code"
+                placeholder="Enter Customer 4-Digit Delivery OTP *"
                 value={deliveryOtp}
                 onChangeText={setDeliveryOtp}
                 keyboardType="number-pad"
+                maxLength={6}
               />
               <TextInput
                 style={styles.smallInput}
-                placeholder="Optional Delivery Note (e.g. Left at gate)"
+                placeholder="Optional Delivery Note"
                 value={deliveryNote}
                 onChangeText={setDeliveryNote}
               />
             </View>
           ) : null}
 
-          {/* Slide To Confirm */}
-          <View style={{ marginTop: 14 }}>{renderSlideAction()}</View>
+          <View style={{ marginTop: 14 }}>{renderPrimaryAction()}</View>
 
-          {activeAssignment.status !== 'PENDING_ACK' ? (
+          {['READY', 'ARRIVED_AT_SHOP', 'PICKED_UP'].includes(activeAssignment.status) ? (
             <TouchableOpacity style={styles.failLink} onPress={() => setFailModalOpen(true)}>
               <AlertTriangle size={14} color="#DC2626" />
-              <Text style={styles.failLinkText}>Report Delivery Issue / Failed</Text>
+              <Text style={styles.failLinkText}>Report Customer Unreachable / Failed Delivery</Text>
             </TouchableOpacity>
           ) : null}
         </View>
       ) : (
         <View style={styles.emptyCard}>
           <PackageCheck size={36} color="#0F766E" />
-          <Text style={styles.emptyTitle}>No Active Order Right Now</Text>
+          <Text style={styles.emptyTitle}>No Active Delivery</Text>
           <Text style={styles.emptySub}>
-            New assignments will pop up here with a loud alert. Keep your status Online on the Home tab.
+            Stay Online on Home. Your next assigned delivery will appear automatically.
           </Text>
         </View>
       )}
 
-      {/* Recent Deliveries */}
-      <Text style={styles.historyTitle}>Recent Assignments</Text>
+      {/* Completed History (counts only — zero payout math) */}
+      <Text style={styles.historyTitle}>Recent Completed Deliveries</Text>
       {recentAssignments.length === 0 ? (
         <Text style={styles.historyEmpty}>No completed deliveries recorded yet.</Text>
       ) : (
-        recentAssignments.map((a) => (
+        recentAssignments.slice(0, 15).map((a) => (
           <View key={a.id} style={styles.historyRow}>
             <CheckCircle2
               size={18}
-              color={a.status === 'DELIVERED' ? '#059669' : '#DC2626'}
+              color={a.status === 'DELIVERED' ? '#059669' : '#64748B'}
             />
             <View style={{ flex: 1 }}>
               <Text style={styles.historyOrder}>
-                {a.orderNumber} • {a.shopNames[0] || 'Gozi'}
+                #{a.orderNumber} • {a.shopNames.join(', ')}
               </Text>
               <Text style={styles.historySub} numberOfLines={1}>
                 {a.customerAddress}
               </Text>
             </View>
-            <View style={{ alignItems: 'flex-end' }}>
-              <Text style={styles.historyStatus}>{a.status}</Text>
-              {a.riderEstimatedEarning > 0 ? (
-                <Text style={styles.historyAmt}>{formatRs(a.riderEstimatedEarning)}</Text>
-              ) : null}
-            </View>
+            <Text style={styles.historyStatus}>{a.status}</Text>
           </View>
         ))
       )}
 
-      {/* Failed Reason Modal */}
       <Modal visible={failModalOpen} transparent animationType="fade">
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Mark Delivery Failed</Text>
-            <Text style={styles.modalSub}>Enter the reason why this delivery could not be completed:</Text>
+            <Text style={styles.modalTitle}>Report Delivery Issue</Text>
+            <Text style={styles.modalSub}>Describe why the customer could not receive this order:</Text>
             <TextInput
               style={styles.modalInput}
               value={failReason}
@@ -419,18 +437,15 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
               multiline
             />
             <View style={styles.modalBtns}>
-              <TouchableOpacity
-                style={styles.modalCancel}
-                onPress={() => setFailModalOpen(false)}
-              >
-                <Text style={styles.modalCancelText}>Cancel</Text>
+              <TouchableOpacity style={styles.modalCancel} onPress={() => setFailModalOpen(false)}>
+                <Text style={styles.modalCancelText}>Back</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.modalConfirm}
                 onPress={handleConfirmFail}
                 disabled={updating}
               >
-                <Text style={styles.modalConfirmText}>Confirm Failed</Text>
+                <Text style={styles.modalConfirmText}>Submit</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -441,7 +456,7 @@ export const OrdersScreen: React.FC<OrdersScreenProps> = ({
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F1F5F9' },
+  container: { flex: 1, backgroundColor: '#F8FAFC' },
   content: { padding: 16, paddingBottom: 36, gap: 12 },
   activeCard: {
     backgroundColor: '#FFFFFF',
@@ -452,56 +467,57 @@ const styles = StyleSheet.create({
   },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   orderTag: { fontSize: 12, fontWeight: '900', color: '#0F766E' },
-  statusText: { fontSize: 18, fontWeight: '900', color: '#0F172A', marginTop: 2 },
-  timerBadge: {
+  statusText: { fontSize: 17, fontWeight: '900', color: '#0F172A', marginTop: 2 },
+  mapQuickBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#FEE2E2',
+    gap: 5,
+    backgroundColor: '#0F766E',
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 99,
+    paddingVertical: 8,
+    borderRadius: 12,
   },
-  timerText: { color: '#B91C1C', fontSize: 15, fontWeight: '900' },
-  earnBadge: {
-    backgroundColor: '#ECFDF5',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 99,
-  },
-  earnBadgeText: { color: '#047857', fontSize: 12, fontWeight: '800' },
+  mapQuickText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
   paymentBanner: {
     marginTop: 12,
+    padding: 12,
     borderRadius: 12,
-    padding: 10,
+    borderWidth: 1,
+  },
+  codBanner: { backgroundColor: '#FFFBEB', borderColor: '#FDE68A' },
+  onlineBanner: { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+  paymentBannerText: { fontSize: 12, fontWeight: '900', textAlign: 'center' },
+  otpBanner: {
+    marginTop: 12,
+    backgroundColor: '#F0FDFA',
+    borderColor: '#5EEAD4',
+    borderWidth: 1.5,
+    borderRadius: 14,
+    padding: 12,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
   },
-  codBanner: { backgroundColor: '#FEF3C7' },
-  onlineBanner: { backgroundColor: '#D1FAE5' },
-  paymentBannerText: { fontSize: 13, fontWeight: '900' },
-  blockTitle: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#64748B',
-    textTransform: 'uppercase',
-    marginTop: 14,
-    marginBottom: 6,
-  },
+  otpBannerTitle: { fontSize: 11, fontWeight: '900', color: '#0F766E' },
+  otpBannerSub: { fontSize: 11, color: '#115E59', marginTop: 2 },
+  otpCodeText: { fontSize: 22, fontWeight: '900', color: '#0F766E', letterSpacing: 3 },
+  blockTitle: { fontSize: 12, fontWeight: '800', color: '#64748B', marginTop: 14, marginBottom: 6 },
   stopBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     backgroundColor: '#F8FAFC',
     borderRadius: 14,
-    padding: 12,
+    padding: 11,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    marginBottom: 6,
+    marginBottom: 8,
   },
   stopIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 11,
     backgroundColor: '#CCFBF1',
     justifyContent: 'center',
     alignItems: 'center',
@@ -512,7 +528,9 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 10,
-    backgroundColor: '#ECFDF5',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -521,31 +539,60 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     backgroundColor: '#0F766E',
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     height: 36,
     borderRadius: 10,
   },
   navBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
-  proofBox: { gap: 8, marginTop: 10 },
+  proofBox: { marginTop: 12, gap: 8 },
+  otpPromptLabel: { fontSize: 12, fontWeight: '800', color: '#0F172A' },
   smallInput: {
     backgroundColor: '#F8FAFC',
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: '#CBD5E1',
     borderRadius: 12,
     paddingHorizontal: 12,
-    height: 44,
-    fontSize: 13,
-    fontWeight: '600',
+    height: 46,
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0F172A',
   },
+  readyBigBtn: {
+    height: 54,
+    borderRadius: 14,
+    backgroundColor: '#0F766E',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  readyBigBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
+  accessibleFallbackBtn: {
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: '#7C3AED',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  accessibleFallbackText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  lockHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F1F5F9',
+    padding: 10,
+    borderRadius: 10,
+  },
+  lockHintText: { flex: 1, fontSize: 11, color: '#64748B', fontWeight: '600' },
   failLink: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
     marginTop: 14,
-    paddingVertical: 8,
+    paddingVertical: 6,
   },
-  failLinkText: { color: '#DC2626', fontSize: 13, fontWeight: '700' },
+  failLinkText: { color: '#DC2626', fontSize: 12, fontWeight: '800' },
   emptyCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
@@ -553,48 +600,46 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    gap: 8,
   },
-  emptyTitle: { fontSize: 17, fontWeight: '800', color: '#0F172A' },
-  emptySub: { fontSize: 13, color: '#64748B', textAlign: 'center', lineHeight: 19 },
-  historyTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A', marginTop: 8 },
+  emptyTitle: { fontSize: 17, fontWeight: '800', color: '#0F172A', marginTop: 10 },
+  emptySub: { fontSize: 13, color: '#64748B', textAlign: 'center', marginTop: 4 },
+  historyTitle: { fontSize: 14, fontWeight: '900', color: '#334155', marginTop: 6 },
   historyEmpty: { fontSize: 13, color: '#64748B' },
   historyRow: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: '#FFFFFF',
-    padding: 14,
-    borderRadius: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },
-  historyOrder: { fontSize: 14, fontWeight: '800', color: '#0F172A' },
-  historySub: { fontSize: 12, color: '#64748B' },
-  historyStatus: { fontSize: 11, fontWeight: '800', color: '#0F766E' },
-  historyAmt: { fontSize: 13, fontWeight: '900', color: '#059669' },
+  historyOrder: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
+  historySub: { fontSize: 11, color: '#64748B', marginTop: 2 },
+  historyStatus: { fontSize: 10, fontWeight: '900', color: '#475569' },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15,23,42,0.55)',
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
     justifyContent: 'center',
     padding: 20,
   },
-  modalCard: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 20, gap: 12 },
-  modalTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
-  modalSub: { fontSize: 13, color: '#64748B' },
+  modalCard: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 20, gap: 10 },
+  modalTitle: { fontSize: 17, fontWeight: '900', color: '#0F172A' },
+  modalSub: { fontSize: 13, color: '#475569' },
   modalInput: {
-    backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#CBD5E1',
     borderRadius: 12,
     padding: 12,
     minHeight: 72,
+    textAlignVertical: 'top',
     fontSize: 14,
   },
-  modalBtns: { flexDirection: 'row', gap: 10 },
+  modalBtns: { flexDirection: 'row', gap: 10, marginTop: 6 },
   modalCancel: {
     flex: 1,
-    height: 46,
+    height: 44,
     borderRadius: 12,
     backgroundColor: '#F1F5F9',
     justifyContent: 'center',
@@ -603,7 +648,7 @@ const styles = StyleSheet.create({
   modalCancelText: { fontWeight: '800', color: '#475569' },
   modalConfirm: {
     flex: 1,
-    height: 46,
+    height: 44,
     borderRadius: 12,
     backgroundColor: '#DC2626',
     justifyContent: 'center',

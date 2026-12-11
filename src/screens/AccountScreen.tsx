@@ -4,34 +4,21 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { signOut } from 'firebase/auth';
-import { Calendar, Clock, LogOut, UserCheck } from 'lucide-react-native';
+import { Bell, Bike, Calendar, Clock, LogOut, UserCheck } from 'lucide-react-native';
 import { auth } from '../config/firebase';
-import {
-  bookSlotTx,
-  cancelSlotBookingTx,
-  formatRs,
-  submitOvertimeRequest,
-  todayDateString,
-} from '../services/riderService';
-import {
-  Rider,
-  RiderOpsConfig,
-  RiderOvertimeRequest,
-  RiderSlot,
-  RiderSlotBooking,
-} from '../types/rider';
+import { bookSlotTx, cancelSlotBookingTx } from '../services/riderService';
+import { setupRiderNotifications } from '../services/notificationService';
+import { Rider, RiderOpsConfig, RiderSlot, RiderSlotBooking } from '../types/rider';
 
 interface AccountScreenProps {
   rider: Rider;
   config: RiderOpsConfig;
   slots: RiderSlot[];
   bookings: RiderSlotBooking[];
-  overtimeRequests: RiderOvertimeRequest[];
 }
 
 export const AccountScreen: React.FC<AccountScreenProps> = ({
@@ -39,12 +26,8 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
   config,
   slots,
   bookings,
-  overtimeRequests,
 }) => {
   const isFullTime = (rider.riderType || 'PART_TIME') === 'FULL_TIME';
-  const [otStart, setOtStart] = useState('18:00');
-  const [otEnd, setOtEnd] = useState('21:00');
-  const [otReason, setOtReason] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const bookedSlotIds = new Set(
@@ -55,7 +38,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
     setBusyId(slot.id);
     try {
       await bookSlotTx({ slotId: slot.id, riderId: rider.id, riderName: rider.name });
-      Alert.alert('Slot Reserved', `${slot.startTime} - ${slot.endTime} (${slot.zone}) booked!`);
+      Alert.alert('Shift Reserved', `${slot.startTime} - ${slot.endTime} (${slot.zone}) booked!`);
     } catch (err: any) {
       Alert.alert('Booking Failed', err?.message || 'Could not reserve slot.');
     } finally {
@@ -67,7 +50,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
     setBusyId(slotId);
     try {
       await cancelSlotBookingTx({ slotId, riderId: rider.id });
-      Alert.alert('Booking Cancelled', 'Your slot reservation has been cancelled.');
+      Alert.alert('Shift Cancelled', 'Your shift reservation has been cancelled.');
     } catch (err: any) {
       Alert.alert('Cannot Cancel', err?.message || 'Cancellation failed.');
     } finally {
@@ -75,29 +58,19 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
     }
   };
 
-  const handleSubmitOvertime = async () => {
-    setBusyId('ot');
-    try {
-      await submitOvertimeRequest({
-        riderId: rider.id,
-        riderName: rider.name,
-        date: todayDateString(),
-        requestedStartTime: otStart.trim(),
-        requestedEndTime: otEnd.trim(),
-        reason: otReason.trim(),
-      });
-      setOtReason('');
-      Alert.alert('Request Sent', 'Your extra hours request has been sent to Admin for approval.');
-    } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Failed to submit overtime request.');
-    } finally {
-      setBusyId(null);
-    }
+  const handleRefreshAlerts = async () => {
+    const token = await setupRiderNotifications();
+    Alert.alert(
+      'Alert Permissions',
+      token
+        ? 'Push notifications & loud assignment sound alerts are enabled.'
+        : 'Please allow notifications & sound for Gozi Rider in Android Settings so you never miss an assignment.'
+    );
   };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Profile Card */}
+      {/* Personal & Vehicle Information */}
       <View style={styles.profileCard}>
         <View style={styles.avatar}>
           <UserCheck size={28} color="#FFFFFF" />
@@ -108,37 +81,66 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
             @{rider.username || rider.riderNumber} • {rider.phone}
           </Text>
           <Text style={styles.sub}>
-            Zone: {rider.zone || 'Hetauda Central'} • Vehicle: {rider.vehicleNumber || 'N/A'}
+            Zone: {rider.zone || 'Hetauda Central'} • {rider.riderType}
           </Text>
         </View>
       </View>
 
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Bike size={18} color="#0F766E" />
+          <Text style={styles.cardTitle}>Vehicle & Assignment Rules</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Vehicle Type</Text>
+          <Text style={styles.infoVal}>
+            {rider.vehicleType || 'BIKE'}
+            {(rider.vehicleType || 'BIKE') === 'CYCLE' ? ' (Up to 2 km)' : ''}
+          </Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Plate / ID</Text>
+          <Text style={styles.infoVal}>{rider.vehicleNumber || rider.riderNumber}</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.infoLabel}>Account Status</Text>
+          <Text style={styles.infoVal}>{rider.isActive ? 'Active' : 'Suspended'}</Text>
+        </View>
+      </View>
+
+      {/* Shift Information */}
       {isFullTime ? (
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Clock size={18} color="#0F766E" />
-            <Text style={styles.cardTitle}>Daily 12-Order Objective</Text>
+            <Text style={styles.cardTitle}>Working Shift & Objective</Text>
           </View>
-          <Text style={styles.helperText}>
-            Shift: {rider.shiftStartTime || config.defaultShiftStartTime} –{' '}
-            {rider.shiftEndTime || config.defaultShiftEndTime} • Today: {rider.todayDeliveries || 0} / {(rider as any).dailyDeliveryTarget ?? 12} orders completed.
-          </Text>
-          <Text style={styles.helperText}>
-            Complete 12 parent deliveries per day toward your daily objective. Extra completed deliveries after your objective automatically qualify for additional delivery incentives.
-          </Text>
+          <View style={styles.infoRow}>
+            <Text style={styles.infoLabel}>Daily Shift Hours</Text>
+            <Text style={styles.infoVal}>
+              {rider.shiftStartTime || config.defaultShiftStartTime || '10:00'} –{' '}
+              {rider.shiftEndTime || config.defaultShiftEndTime || '21:00'}
+            </Text>
+          </View>
+          <View style={styles.infoRow}>
+            <Text style={styles.infoLabel}>Daily Delivery Objective</Text>
+            <Text style={styles.infoVal}>
+              {rider.todayDeliveries || 0} / {(rider as any).dailyDeliveryTarget ?? 12} orders
+            </Text>
+          </View>
         </View>
       ) : (
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Calendar size={18} color="#0F766E" />
-            <Text style={styles.cardTitle}>Available Working Slots</Text>
+            <Text style={styles.cardTitle}>Available Part-Time Shifts</Text>
           </View>
           <Text style={styles.helperText}>
-            Book one active shift to go online. You can book your next shift once your current shift is completed.
+            Reserve one active shift at a time to receive deliveries.
           </Text>
 
           {slots.length === 0 ? (
-            <Text style={styles.emptyText}>No open slots published by Admin yet.</Text>
+            <Text style={styles.emptyText}>No open shifts scheduled by Admin yet.</Text>
           ) : (
             slots.map((slot) => {
               const isBooked = bookedSlotIds.has(slot.id);
@@ -151,7 +153,6 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
                     </Text>
                     <Text style={styles.itemSub}>
                       {slot.zone} • {spotsLeft} spots left
-                      {slot.incentiveAmount ? ` • +${formatRs(slot.incentiveAmount)} Bonus` : ''}
                     </Text>
                   </View>
                   {isBooked ? (
@@ -169,7 +170,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
                       onPress={() => handleBookSlot(slot)}
                     >
                       <Text style={styles.bookBtnText}>
-                        {spotsLeft === 0 ? 'Full' : 'Reserve'}
+                        {spotsLeft === 0 ? 'Full' : 'Book'}
                       </Text>
                     </TouchableOpacity>
                   )}
@@ -180,6 +181,11 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
         </View>
       )}
 
+      <TouchableOpacity style={styles.alertBtn} onPress={handleRefreshAlerts}>
+        <Bell size={18} color="#0F766E" />
+        <Text style={styles.alertBtnText}>Check Notification & Sound Permission</Text>
+      </TouchableOpacity>
+
       <TouchableOpacity style={styles.logoutBtn} onPress={() => signOut(auth)}>
         <LogOut size={18} color="#DC2626" />
         <Text style={styles.logoutText}>Sign Out</Text>
@@ -189,7 +195,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F1F5F9' },
+  container: { flex: 1, backgroundColor: '#F8FAFC' },
   content: { padding: 16, paddingBottom: 36, gap: 14 },
   profileCard: {
     backgroundColor: '#FFFFFF',
@@ -209,7 +215,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  name: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
+  name: { fontSize: 18, fontWeight: '900', color: '#0F172A' },
   sub: { fontSize: 12, color: '#64748B', marginTop: 2 },
   card: {
     backgroundColor: '#FFFFFF',
@@ -221,33 +227,17 @@ const styles = StyleSheet.create({
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   cardTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' },
-  helperText: { fontSize: 12, color: '#64748B', lineHeight: 18 },
-  rowInputs: { flexDirection: 'row', gap: 10 },
-  input: {
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    height: 44,
-    fontSize: 14,
-  },
-  primaryBtn: {
-    backgroundColor: '#0F766E',
-    height: 46,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  primaryBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
-  emptyText: { fontSize: 13, color: '#64748B' },
-  itemRow: {
+  infoRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    padding: 10,
-    borderRadius: 12,
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
+  infoLabel: { fontSize: 13, color: '#64748B', fontWeight: '600' },
+  infoVal: { fontSize: 13, color: '#0F172A', fontWeight: '800' },
+  helperText: { fontSize: 12, color: '#64748B', lineHeight: 18 },
+  emptyText: { fontSize: 13, color: '#64748B' },
   slotRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -260,7 +250,6 @@ const styles = StyleSheet.create({
   },
   itemTitle: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
   itemSub: { fontSize: 11, color: '#64748B', marginTop: 2 },
-  statusPill: { fontSize: 11, fontWeight: '900', color: '#0F766E' },
   bookBtn: {
     backgroundColor: '#0F766E',
     paddingHorizontal: 14,
@@ -275,6 +264,18 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   cancelSlotText: { color: '#B91C1C', fontSize: 12, fontWeight: '800' },
+  alertBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#CCFBF1',
+    height: 48,
+    borderRadius: 14,
+  },
+  alertBtnText: { color: '#0F766E', fontSize: 14, fontWeight: '800' },
   logoutBtn: {
     flexDirection: 'row',
     alignItems: 'center',

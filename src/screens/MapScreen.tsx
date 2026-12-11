@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Linking,
   ScrollView,
   StyleSheet,
   Text,
@@ -7,14 +8,16 @@ import {
   View,
 } from 'react-native';
 import MapView, { Circle, Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
-import { Crosshair, Flame, Navigation } from 'lucide-react-native';
-import { firebaseConfig } from '../config/firebase';
+import { Crosshair, ExternalLink, Flame, MapPin, Navigation, Store } from 'lucide-react-native';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { db, firebaseConfig } from '../config/firebase';
 import { Rider, RiderAssignment, RiderHotspot } from '../types/rider';
 
 interface MapScreenProps {
   rider: Rider;
   activeAssignment: RiderAssignment | null;
   hotspots: RiderHotspot[];
+  onOpenOrders?: () => void;
 }
 
 interface RouteState {
@@ -23,7 +26,18 @@ interface RouteState {
   durationText: string;
   nextInstruction: string;
   targetLabel: string;
+  targetAddress: string;
 }
+
+const LIGHT_GOOGLE_MAP_STYLE = [
+  { elementType: 'geometry', stylers: [{ color: '#f8fafc' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#334155' }] },
+  { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#ffffff' }] },
+  { featureType: 'road.arterial', elementType: 'geometry', stylers: [{ color: '#f1f5f9' }] },
+  { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: '#fde68a' }] },
+  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#bae6fd' }] },
+  { featureType: 'poi.park', elementType: 'geometry', stylers: [{ color: '#dcfce7' }] },
+];
 
 function decodePolyline(encoded: string): Array<{ latitude: number; longitude: number }> {
   const poly: Array<{ latitude: number; longitude: number }> = [];
@@ -39,8 +53,7 @@ function decodePolyline(encoded: string): Array<{ latitude: number; longitude: n
       result |= (b & 0x1f) << shift;
       shift += 5;
     } while (b >= 0x20);
-    const dlat = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
-    lat += dlat;
+    lat += (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
 
     shift = 0;
     result = 0;
@@ -49,8 +62,7 @@ function decodePolyline(encoded: string): Array<{ latitude: number; longitude: n
       result |= (b & 0x1f) << shift;
       shift += 5;
     } while (b >= 0x20);
-    const dlng = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
-    lng += dlng;
+    lng += (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
 
     poly.push({ latitude: lat / 1e5, longitude: lng / 1e5 });
   }
@@ -61,16 +73,29 @@ function stripHtml(html: string): string {
   return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function approxRoadKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return Math.max(0.2, R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 1.25);
+}
+
 function hotspotColor(level: RiderHotspot['demandLevel']) {
   switch (level) {
     case 'SURGE':
-      return { fill: 'rgba(220, 38, 38, 0.25)', stroke: '#DC2626', badge: '#FEE2E2', text: '#B91C1C' };
+      return { fill: 'rgba(220, 38, 38, 0.16)', stroke: '#DC2626', badge: '#FEE2E2', text: '#B91C1C' };
     case 'HIGH':
-      return { fill: 'rgba(234, 88, 12, 0.22)', stroke: '#EA580C', badge: '#FFEDD5', text: '#C2410C' };
+      return { fill: 'rgba(234, 88, 12, 0.14)', stroke: '#EA580C', badge: '#FFEDD5', text: '#C2410C' };
     case 'MEDIUM':
-      return { fill: 'rgba(217, 119, 6, 0.18)', stroke: '#D97706', badge: '#FEF3C7', text: '#B45309' };
+      return { fill: 'rgba(217, 119, 6, 0.12)', stroke: '#D97706', badge: '#FEF3C7', text: '#B45309' };
     default:
-      return { fill: 'rgba(15, 118, 110, 0.14)', stroke: '#0F766E', badge: '#CCFBF1', text: '#0F766E' };
+      return { fill: 'rgba(15, 118, 110, 0.10)', stroke: '#0F766E', badge: '#CCFBF1', text: '#0F766E' };
   }
 }
 
@@ -78,44 +103,73 @@ export const MapScreen: React.FC<MapScreenProps> = ({
   rider,
   activeAssignment,
   hotspots,
+  onOpenOrders,
 }) => {
   const mapRef = useRef<MapView | null>(null);
   const riderLat = rider.lat ?? 27.4287;
   const riderLng = rider.lng ?? 85.0331;
-  const firstPickup = activeAssignment?.pickupStops?.[0];
 
+  const [liveSubOrders, setLiveSubOrders] = useState<any[]>([]);
   const [navTarget, setNavTarget] = useState<{
     lat: number;
     lng: number;
     label: string;
+    address: string;
     mode: 'pickup' | 'dropoff' | 'hotspot';
+    stopIdx?: number;
   } | null>(null);
   const [route, setRoute] = useState<RouteState | null>(null);
 
-  // Auto-select active delivery target (pickup before PICKED_UP, dropoff after PICKED_UP)
+  useEffect(() => {
+    if (!activeAssignment?.orderId) {
+      setLiveSubOrders([]);
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, 'subOrders'), where('parentOrderId', '==', activeAssignment.orderId)),
+      (snap) => {
+        setLiveSubOrders(
+          snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) }))
+            .filter((s) => !['REJECTED', 'CANCELLED', 'FAILED'].includes(s.status))
+        );
+      }
+    );
+  }, [activeAssignment?.orderId]);
+
+  const stops = activeAssignment?.pickupStops || [];
+  const nextUnverifiedIdx = stops.findIndex((st) => {
+    const sub = liveSubOrders.find((s) => s.shopId === st.shopId);
+    return !(sub?.pickupOtpVerified ?? activeAssignment?.pickupOtps?.[st.shopId]?.verified);
+  });
+  const activePickupStop = nextUnverifiedIdx >= 0 ? stops[nextUnverifiedIdx] : stops[0];
+
+  // Auto-select destination: next unverified pickup stop -> then customer dropoff on PICKED_UP
   useEffect(() => {
     if (!activeAssignment) {
       if (navTarget?.mode !== 'hotspot') setNavTarget(null);
       return;
     }
-    if (activeAssignment.status === 'PICKED_UP') {
+    if (activeAssignment.status === 'PICKED_UP' || (stops.length > 0 && nextUnverifiedIdx === -1)) {
       setNavTarget({
         lat: activeAssignment.dropoffLat,
         lng: activeAssignment.dropoffLng,
-        label: `Dropoff: ${activeAssignment.customerName}`,
+        label: `Deliver to ${activeAssignment.customerName}`,
+        address: activeAssignment.customerAddress,
         mode: 'dropoff',
       });
-    } else if (firstPickup) {
+    } else if (activePickupStop) {
       setNavTarget({
-        lat: firstPickup.lat,
-        lng: firstPickup.lng,
-        label: `Pickup: ${firstPickup.shopName}`,
+        lat: activePickupStop.lat,
+        lng: activePickupStop.lng,
+        label: `Pickup ${nextUnverifiedIdx + 1}/${stops.length}: ${activePickupStop.shopName}`,
+        address: activePickupStop.shopAddress || 'Hetauda',
         mode: 'pickup',
+        stopIdx: nextUnverifiedIdx + 1,
       });
     }
-  }, [activeAssignment?.id, activeAssignment?.status]);
+  }, [activeAssignment?.id, activeAssignment?.status, nextUnverifiedIdx]);
 
-  // Fetch live in-app driving directions whenever rider moves or target changes
   useEffect(() => {
     if (!navTarget) {
       setRoute(null);
@@ -136,25 +190,29 @@ export const MapScreen: React.FC<MapScreenProps> = ({
             coords: decodePolyline(poly),
             distanceText: leg.distance?.text || '',
             durationText: leg.duration?.text || '',
-            nextInstruction: stripHtml(leg.steps?.[0]?.html_instructions || 'Follow route on map'),
+            nextInstruction: stripHtml(leg.steps?.[0]?.html_instructions || 'Follow highlighted road route'),
             targetLabel: navTarget.label,
+            targetAddress: navTarget.address,
           });
           return;
         }
       } catch {
-        // Fallback straight line if Directions API is restricted
+        // Fallback estimate when Directions API is offline or key restricted
       }
 
       if (!cancelled) {
+        const km = approxRoadKm(riderLat, riderLng, navTarget.lat, navTarget.lng);
+        const mins = Math.max(2, Math.round(km * 3.2));
         setRoute({
           coords: [
             { latitude: riderLat, longitude: riderLng },
             { latitude: navTarget.lat, longitude: navTarget.lng },
           ],
-          distanceText: 'Direct Route',
-          durationText: 'Live',
-          nextInstruction: `Head toward ${navTarget.label}`,
+          distanceText: `${km.toFixed(1)} km`,
+          durationText: `${mins} min`,
+          nextInstruction: `Head toward ${navTarget.address}`,
           targetLabel: navTarget.label,
+          targetAddress: navTarget.address,
         });
       }
     };
@@ -163,74 +221,83 @@ export const MapScreen: React.FC<MapScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [navTarget?.lat, navTarget?.lng, Math.round(riderLat * 2000), Math.round(riderLng * 2000)]);
+  }, [navTarget?.lat, navTarget?.lng, Math.round(riderLat * 1000), Math.round(riderLng * 1000)]);
 
   const recenterOnRider = () => {
     mapRef.current?.animateToRegion(
       {
         latitude: riderLat,
         longitude: riderLng,
-        latitudeDelta: 0.018,
-        longitudeDelta: 0.018,
+        latitudeDelta: 0.016,
+        longitudeDelta: 0.016,
       },
-      450
+      400
     );
+  };
+
+  const launchExternalGoogleMaps = () => {
+    if (!navTarget) return;
+    const url = `https://www.google.com/maps/dir/?api=1&destination=${navTarget.lat},${navTarget.lng}&travelmode=driving`;
+    Linking.openURL(url).catch(() => {});
   };
 
   return (
     <View style={styles.container}>
+      {/* Light Google Maps Top Canvas */}
       <View style={styles.mapWrapper}>
         <MapView
           ref={mapRef}
           style={styles.map}
           provider={PROVIDER_GOOGLE}
+          userInterfaceStyle="light"
+          customMapStyle={LIGHT_GOOGLE_MAP_STYLE}
           showsUserLocation
+          showsMyLocationButton={false}
           showsCompass
           initialRegion={{
             latitude: riderLat,
             longitude: riderLng,
-            latitudeDelta: 0.032,
-            longitudeDelta: 0.032,
+            latitudeDelta: 0.025,
+            longitudeDelta: 0.025,
           }}
         >
-          {/* Rider Marker */}
           <Marker
             coordinate={{ latitude: riderLat, longitude: riderLng }}
             title={rider.name}
-            description="Your Live Position"
+            description="Your GPS Position"
             pinColor="#0F766E"
           />
 
-          {/* Hotspot Circles */}
-          {hotspots.map((h) => {
-            const c = hotspotColor(h.demandLevel);
-            return (
-              <React.Fragment key={h.id}>
-                <Circle
-                  center={{ latitude: h.lat, longitude: h.lng }}
-                  radius={h.radiusMeters || 700}
-                  fillColor={c.fill}
-                  strokeColor={c.stroke}
-                  strokeWidth={2}
-                />
-                <Marker
-                  coordinate={{ latitude: h.lat, longitude: h.lng }}
-                  title={`${h.zone} (${h.demandLevel})`}
-                  description={`${h.orderCount} orders`}
-                  pinColor={c.stroke}
-                />
-              </React.Fragment>
-            );
-          })}
+          {!activeAssignment &&
+            hotspots.map((h) => {
+              const c = hotspotColor(h.demandLevel);
+              return (
+                <React.Fragment key={h.id}>
+                  <Circle
+                    center={{ latitude: h.lat, longitude: h.lng }}
+                    radius={h.radiusMeters || 650}
+                    fillColor={c.fill}
+                    strokeColor={c.stroke}
+                    strokeWidth={2}
+                  />
+                  <Marker
+                    coordinate={{ latitude: h.lat, longitude: h.lng }}
+                    title={`${h.zone} (${h.demandLevel})`}
+                    description={`${h.orderCount} recent orders`}
+                    pinColor={c.stroke}
+                  />
+                </React.Fragment>
+              );
+            })}
 
-          {/* Active Assignment Markers */}
-          {firstPickup ? (
+          {stops.map((st, idx) => (
             <Marker
-              coordinate={{ latitude: firstPickup.lat, longitude: firstPickup.lng }}
-              title={`Pickup: ${firstPickup.shopName}`}
+              key={st.subOrderId || idx}
+              coordinate={{ latitude: st.lat, longitude: st.lng }}
+              title={`Pickup ${idx + 1}: ${st.shopName}`}
               pinColor="#7C3AED"
             />
-          ) : null}
+          ))}
 
           {activeAssignment ? (
             <Marker
@@ -238,152 +305,171 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                 latitude: activeAssignment.dropoffLat,
                 longitude: activeAssignment.dropoffLng,
               }}
-              title={`Dropoff: ${activeAssignment.customerName}`}
+              title={`Customer: ${activeAssignment.customerName}`}
               pinColor="#EA580C"
             />
           ) : null}
 
-          {/* In-App Live Driving Route Polyline */}
           {route && route.coords.length >= 2 ? (
-            <Polyline coordinates={route.coords} strokeColor="#0284C7" strokeWidth={5} />
+            <Polyline coordinates={route.coords} strokeColor="#1A73E8" strokeWidth={5} />
           ) : null}
         </MapView>
 
-        {/* Floating In-App Navigation Banner */}
+        {/* Light Google Maps Top Instruction Card */}
         {route ? (
-          <View style={styles.navBanner}>
-            <View style={styles.navTop}>
-              <Navigation size={16} color="#FFFFFF" />
-              <Text style={styles.navTarget} numberOfLines={1}>
+          <View style={styles.lightTopCard}>
+            <View style={styles.topIconBox}>
+              <Navigation size={18} color="#1A73E8" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.topTargetTitle} numberOfLines={1}>
                 {route.targetLabel}
               </Text>
-              <Text style={styles.navMeta}>
-                {route.distanceText} • {route.durationText}
+              <Text style={styles.topDirectionText} numberOfLines={2}>
+                {route.nextInstruction}
               </Text>
             </View>
-            <Text style={styles.navStep} numberOfLines={2}>
-              {route.nextInstruction}
-            </Text>
-            {activeAssignment && firstPickup ? (
-              <View style={styles.switchRow}>
-                <TouchableOpacity
-                  style={[styles.switchBtn, navTarget?.mode === 'pickup' && styles.switchBtnActive]}
-                  onPress={() =>
-                    setNavTarget({
-                      lat: firstPickup.lat,
-                      lng: firstPickup.lng,
-                      label: `Pickup: ${firstPickup.shopName}`,
-                      mode: 'pickup',
-                    })
-                  }
-                >
-                  <Text style={styles.switchText}>Route to Shop</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.switchBtn, navTarget?.mode === 'dropoff' && styles.switchBtnActive]}
-                  onPress={() =>
-                    setNavTarget({
-                      lat: activeAssignment.dropoffLat,
-                      lng: activeAssignment.dropoffLng,
-                      label: `Dropoff: ${activeAssignment.customerName}`,
-                      mode: 'dropoff',
-                    })
-                  }
-                >
-                  <Text style={styles.switchText}>Route to Customer</Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
+            <View style={styles.etaPill}>
+              <Text style={styles.etaTime}>{route.durationText}</Text>
+              <Text style={styles.etaDist}>{route.distanceText}</Text>
+            </View>
           </View>
         ) : null}
 
-        {/* Recenter GPS Button */}
         <TouchableOpacity style={styles.recenterBtn} onPress={recenterOnRider}>
-          <Crosshair size={20} color="#0F766E" />
+          <Crosshair size={20} color="#0F172A" />
         </TouchableOpacity>
       </View>
 
-      <ScrollView style={styles.hotspotList} contentContainerStyle={{ padding: 14, gap: 10 }}>
-        <View style={styles.hotspotHeader}>
-          <Flame size={18} color="#EA580C" />
-          <Text style={styles.hotspotTitle}>Live Demand Hotspots (Tap to Route In-App)</Text>
-        </View>
-        {hotspots.length === 0 ? (
-          <Text style={styles.emptyText}>No live hotspots published yet.</Text>
-        ) : (
-          hotspots.map((h) => {
-            const c = hotspotColor(h.demandLevel);
-            return (
-              <TouchableOpacity
-                key={h.id}
-                style={styles.hotspotRow}
-                onPress={() => {
-                  setNavTarget({
-                    lat: h.lat,
-                    lng: h.lng,
-                    label: `Hotspot: ${h.zone}`,
-                    mode: 'hotspot',
-                  });
-                  mapRef.current?.animateToRegion(
-                    {
-                      latitude: h.lat,
-                      longitude: h.lng,
-                      latitudeDelta: 0.025,
-                      longitudeDelta: 0.025,
-                    },
-                    400
-                  );
-                }}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.hsZone}>{h.zone}</Text>
-                  <Text style={styles.hsLabel}>
-                    {h.orderCount} orders • {h.nearestRiderName ? `Nearest: ${h.nearestRiderName} (${h.nearestRiderDistanceKm} km)` : h.label}
-                  </Text>
-                </View>
-                <View style={[styles.hsBadge, { backgroundColor: c.badge }]}>
-                  <Text style={[styles.hsBadgeText, { color: c.text }]}>{h.demandLevel}</Text>
-                </View>
-                <View style={styles.hsNav}>
-                  <Navigation size={15} color="#FFFFFF" />
-                </View>
+      {/* Bottom Clean Light Panel */}
+      {activeAssignment ? (
+        <View style={styles.deliverySheet}>
+          <View style={styles.sheetHeader}>
+            {navTarget?.mode === 'dropoff' ? (
+              <MapPin size={20} color="#EA580C" />
+            ) : (
+              <Store size={20} color="#0F766E" />
+            )}
+            <View style={{ flex: 1 }}>
+              <Text style={styles.sheetTitle}>{navTarget?.label || `Order #${activeAssignment.orderNumber}`}</Text>
+              <Text style={styles.sheetAddr} numberOfLines={1}>
+                {navTarget?.address || activeAssignment.customerAddress}
+              </Text>
+            </View>
+            {activeAssignment.parentPickupOtp && navTarget?.mode === 'pickup' ? (
+              <View style={styles.miniOtp}>
+                <Text style={styles.miniOtpLabel}>OTP</Text>
+                <Text style={styles.miniOtpVal}>{activeAssignment.parentPickupOtp}</Text>
+              </View>
+            ) : null}
+          </View>
+
+          <View style={styles.sheetBtns}>
+            <TouchableOpacity style={styles.gmapsBtn} onPress={launchExternalGoogleMaps}>
+              <ExternalLink size={16} color="#FFFFFF" />
+              <Text style={styles.gmapsBtnText}>Google Maps</Text>
+            </TouchableOpacity>
+            {onOpenOrders ? (
+              <TouchableOpacity style={styles.orderStepBtn} onPress={onOpenOrders}>
+                <Text style={styles.orderStepBtnText}>Open Order & OTP</Text>
               </TouchableOpacity>
-            );
-          })
-        )}
-      </ScrollView>
+            ) : null}
+          </View>
+        </View>
+      ) : (
+        <ScrollView style={styles.hotspotList} contentContainerStyle={{ padding: 14, gap: 10 }}>
+          <View style={styles.hotspotHeader}>
+            <Flame size={18} color="#EA580C" />
+            <Text style={styles.hotspotTitle}>Live High-Demand Hotspots</Text>
+          </View>
+          {hotspots.length === 0 ? (
+            <Text style={styles.emptyText}>No hotspots available right now.</Text>
+          ) : (
+            hotspots.map((h) => {
+              const c = hotspotColor(h.demandLevel);
+              return (
+                <TouchableOpacity
+                  key={h.id}
+                  style={styles.hotspotRow}
+                  onPress={() => {
+                    setNavTarget({
+                      lat: h.lat,
+                      lng: h.lng,
+                      label: `Hotspot: ${h.zone}`,
+                      address: `${h.orderCount} recent orders`,
+                      mode: 'hotspot',
+                    });
+                    mapRef.current?.animateToRegion(
+                      {
+                        latitude: h.lat,
+                        longitude: h.lng,
+                        latitudeDelta: 0.02,
+                        longitudeDelta: 0.02,
+                      },
+                      400
+                    );
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.hsZone}>{h.zone}</Text>
+                    <Text style={styles.hsLabel}>
+                      {h.orderCount} recent orders • Tap for route
+                    </Text>
+                  </View>
+                  <View style={[styles.hsBadge, { backgroundColor: c.badge }]}>
+                    <Text style={[styles.hsBadgeText, { color: c.text }]}>{h.demandLevel}</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })
+          )}
+        </ScrollView>
+      )}
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F1F5F9' },
-  mapWrapper: { height: '58%', width: '100%', position: 'relative' },
+  container: { flex: 1, backgroundColor: '#FFFFFF' },
+  mapWrapper: { flex: 1, width: '100%', position: 'relative' },
   map: { flex: 1 },
-  navBanner: {
+  lightTopCard: {
     position: 'absolute',
-    top: 10,
-    left: 10,
-    right: 10,
-    backgroundColor: 'rgba(15, 23, 42, 0.92)',
+    top: 12,
+    left: 12,
+    right: 12,
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
     padding: 12,
-    gap: 5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
   },
-  navTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  navTarget: { flex: 1, color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
-  navMeta: { color: '#5EEAD4', fontSize: 12, fontWeight: '800' },
-  navStep: { color: '#E2E8F0', fontSize: 12, fontWeight: '600' },
-  switchRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
-  switchBtn: {
-    flex: 1,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: 'rgba(255,255,255,0.14)',
+  topIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#EFF6FF',
+    justifyContent: 'center',
     alignItems: 'center',
   },
-  switchBtnActive: { backgroundColor: '#0F766E' },
-  switchText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  topTargetTitle: { fontSize: 13, fontWeight: '900', color: '#0F172A' },
+  topDirectionText: { fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 1 },
+  etaPill: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  etaTime: { fontSize: 12, fontWeight: '900', color: '#1A73E8' },
+  etaDist: { fontSize: 10, fontWeight: '700', color: '#475569' },
   recenterBtn: {
     position: 'absolute',
     bottom: 14,
@@ -392,14 +478,60 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: 22,
     backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     justifyContent: 'center',
     alignItems: 'center',
     elevation: 4,
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 6,
   },
-  hotspotList: { flex: 1, backgroundColor: '#FFFFFF', borderTopLeftRadius: 22, borderTopRightRadius: 22 },
+  deliverySheet: {
+    backgroundColor: '#FFFFFF',
+    padding: 16,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    gap: 12,
+  },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  sheetTitle: { fontSize: 15, fontWeight: '900', color: '#0F172A' },
+  sheetAddr: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  miniOtp: {
+    backgroundColor: '#F0FDFA',
+    borderColor: '#5EEAD4',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    alignItems: 'center',
+  },
+  miniOtpLabel: { fontSize: 9, fontWeight: '900', color: '#0F766E' },
+  miniOtpVal: { fontSize: 15, fontWeight: '900', color: '#0F766E', letterSpacing: 1.5 },
+  sheetBtns: { flexDirection: 'row', gap: 10 },
+  gmapsBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: '#1A73E8',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  gmapsBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  orderStepBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: '#0F766E',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  orderStepBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  hotspotList: {
+    maxHeight: '36%',
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+  },
   hotspotHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
   hotspotTitle: { fontSize: 14, fontWeight: '800', color: '#0F172A' },
   emptyText: { fontSize: 13, color: '#64748B' },
@@ -417,12 +549,4 @@ const styles = StyleSheet.create({
   hsLabel: { fontSize: 11, color: '#64748B', marginTop: 2 },
   hsBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 99 },
   hsBadgeText: { fontSize: 10, fontWeight: '900' },
-  hsNav: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: '#0F766E',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
 });

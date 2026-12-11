@@ -12,6 +12,9 @@ export interface Rider {
   address: string;
   zone?: string;
   vehicleNumber: string;
+  vehicleType?: 'BIKE' | 'CYCLE';
+  maxDeliveryDistanceKm?: number;
+  dailyDeliveryTarget?: number;
   riderType?: RiderType;
   mustChangePassword?: boolean;
   monthlySalary?: number;
@@ -90,7 +93,8 @@ export interface PickupStop {
 }
 
 export type RiderAssignmentStatus =
-  | 'PENDING_ACK'
+  | 'ASSIGNED'
+  | 'PENDING_ACK' // Legacy alias
   | 'READY'
   | 'ARRIVED_AT_SHOP'
   | 'PICKED_UP'
@@ -98,6 +102,7 @@ export type RiderAssignmentStatus =
   | 'FAILED'
   | 'MISSED'
   | 'REASSIGNED'
+  | 'REASSIGNED_BUSY'
   | 'CANCELLED';
 
 export interface RiderAssignment {

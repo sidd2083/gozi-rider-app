@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -24,7 +25,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  // First-login password change state
   const [pendingAuth, setPendingAuth] = useState<{ rider: Rider; account: RiderAccountMapping } | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -86,47 +86,55 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.container}
       >
-        <View style={styles.card}>
-          <View style={styles.logoBadge}>
-            <ShieldCheck size={30} color="#FFFFFF" />
-          </View>
-          <Text style={styles.title}>Set Your New Password</Text>
-          <Text style={styles.subtitle}>
-            Welcome, {pendingAuth.rider.name}. For your security, please replace your temporary password before starting deliveries.
-          </Text>
-
-          {error ? <Text style={styles.errorBox}>{error}</Text> : null}
-
-          <View style={styles.inputRow}>
-            <Lock size={18} color="#64748B" />
-            <TextInput
-              style={styles.input}
-              placeholder="New password (min 6 chars)"
-              secureTextEntry={!showPass}
-              value={newPassword}
-              onChangeText={setNewPassword}
-            />
+        <ScrollView contentContainerStyle={styles.scrollCenter} keyboardShouldPersistTaps="handled">
+          <View style={styles.headerBlock}>
+            <View style={styles.logoMark}>
+              <ShieldCheck size={28} color="#FFFFFF" />
+            </View>
+            <Text style={styles.title}>Update Password</Text>
+            <Text style={styles.subtitle}>
+              Hi {pendingAuth.rider.name}, set a personal password before starting deliveries.
+            </Text>
           </View>
 
-          <View style={styles.inputRow}>
-            <Lock size={18} color="#64748B" />
-            <TextInput
-              style={styles.input}
-              placeholder="Confirm new password"
-              secureTextEntry={!showPass}
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-            />
-          </View>
+          <View style={styles.formBlock}>
+            {error ? <Text style={styles.errorBox}>{error}</Text> : null}
 
-          <TouchableOpacity style={styles.primaryBtn} onPress={handleChangeFirstPassword} disabled={loading}>
-            {loading ? (
-              <ActivityIndicator color="#FFFFFF" />
-            ) : (
-              <Text style={styles.primaryBtnText}>Save Password & Continue</Text>
-            )}
-          </TouchableOpacity>
-        </View>
+            <Text style={styles.fieldLabel}>New Password</Text>
+            <View style={styles.inputRow}>
+              <Lock size={18} color="#64748B" />
+              <TextInput
+                style={styles.input}
+                placeholder="Minimum 6 characters"
+                placeholderTextColor="#94A3B8"
+                secureTextEntry={!showPass}
+                value={newPassword}
+                onChangeText={setNewPassword}
+              />
+            </View>
+
+            <Text style={styles.fieldLabel}>Confirm Password</Text>
+            <View style={styles.inputRow}>
+              <Lock size={18} color="#64748B" />
+              <TextInput
+                style={styles.input}
+                placeholder="Re-enter new password"
+                placeholderTextColor="#94A3B8"
+                secureTextEntry={!showPass}
+                value={confirmPassword}
+                onChangeText={setConfirmPassword}
+              />
+            </View>
+
+            <TouchableOpacity style={styles.primaryBtn} onPress={handleChangeFirstPassword} disabled={loading}>
+              {loading ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryBtnText}>Save Password & Continue</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     );
   }
@@ -136,57 +144,68 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={styles.container}
     >
-      <View style={styles.card}>
-        <View style={styles.logoBadge}>
-          <Bike size={32} color="#FFFFFF" />
-        </View>
-        <Text style={styles.brand}>GOZI RIDER</Text>
-        <Text style={styles.title}>Partner Sign In</Text>
-        <Text style={styles.subtitle}>
-          Hetauda Hyperlocal Delivery Fleet. Sign in with the username & password given by Gozi Admin.
-        </Text>
-
-        {error ? <Text style={styles.errorBox}>{error}</Text> : null}
-
-        <View style={styles.inputRow}>
-          <User size={18} color="#64748B" />
-          <TextInput
-            style={styles.input}
-            placeholder="Username or Email (e.g. ramesh_01)"
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="email-address"
-            value={username}
-            onChangeText={setUsername}
-          />
+      <ScrollView contentContainerStyle={styles.scrollCenter} keyboardShouldPersistTaps="handled">
+        <View style={styles.headerBlock}>
+          <View style={styles.logoMark}>
+            <Bike size={28} color="#FFFFFF" />
+          </View>
+          <Text style={styles.brandTag}>GOZI HETAUDA</Text>
+          <Text style={styles.title}>Rider Sign In</Text>
+          <Text style={styles.subtitle}>
+            Enter your Gozi Rider username and password to start your shift.
+          </Text>
         </View>
 
-        <View style={styles.inputRow}>
-          <Lock size={18} color="#64748B" />
-          <TextInput
-            style={styles.input}
-            placeholder="Password"
-            secureTextEntry={!showPass}
-            value={password}
-            onChangeText={setPassword}
-          />
-          <TouchableOpacity onPress={() => setShowPass(!showPass)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            {showPass ? <EyeOff size={18} color="#64748B" /> : <Eye size={18} color="#64748B" />}
+        <View style={styles.formBlock}>
+          {error ? <Text style={styles.errorBox}>{error}</Text> : null}
+
+          <Text style={styles.fieldLabel}>Username</Text>
+          <View style={styles.inputRow}>
+            <User size={18} color="#64748B" />
+            <TextInput
+              style={styles.input}
+              placeholder="e.g. ramesh_01"
+              placeholderTextColor="#94A3B8"
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="email-address"
+              value={username}
+              onChangeText={setUsername}
+            />
+          </View>
+
+          <Text style={styles.fieldLabel}>Password</Text>
+          <View style={styles.inputRow}>
+            <Lock size={18} color="#64748B" />
+            <TextInput
+              style={styles.input}
+              placeholder="Enter password"
+              placeholderTextColor="#94A3B8"
+              secureTextEntry={!showPass}
+              value={password}
+              onChangeText={setPassword}
+            />
+            <TouchableOpacity
+              onPress={() => setShowPass(!showPass)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            >
+              {showPass ? <EyeOff size={18} color="#64748B" /> : <Eye size={18} color="#64748B" />}
+            </TouchableOpacity>
+          </View>
+
+          <TouchableOpacity style={styles.primaryBtn} onPress={handleLogin} disabled={loading}>
+            {loading ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text style={styles.primaryBtnText}>Sign In</Text>
+            )}
           </TouchableOpacity>
         </View>
 
-        <TouchableOpacity style={styles.primaryBtn} onPress={handleLogin} disabled={loading}>
-          {loading ? (
-            <ActivityIndicator color="#FFFFFF" />
-          ) : (
-            <Text style={styles.primaryBtnText}>Sign In to Gozi Rider</Text>
-          )}
-        </TouchableOpacity>
-
         <Text style={styles.footerNote}>
-          Forgot password? Ask Gozi Operations Admin to reset your rider account.
+          Need help signing in? Contact Gozi Dispatch Support.
         </Text>
-      </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 };
@@ -194,46 +213,54 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0F766E',
-    justifyContent: 'center',
-    padding: 20,
-  },
-  card: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    padding: 24,
-    shadowColor: '#000',
-    shadowOpacity: 0.14,
-    shadowRadius: 16,
-    elevation: 6,
   },
-  logoBadge: {
-    width: 60,
-    height: 60,
-    borderRadius: 18,
+  scrollCenter: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    paddingVertical: 32,
+  },
+  headerBlock: {
+    marginBottom: 28,
+  },
+  logoMark: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
     backgroundColor: '#0F766E',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 14,
+    marginBottom: 18,
   },
-  brand: {
+  brandTag: {
     fontSize: 12,
-    fontWeight: '900',
+    fontWeight: '800',
     color: '#0F766E',
-    letterSpacing: 1.5,
+    letterSpacing: 1.4,
+    marginBottom: 6,
   },
   title: {
-    fontSize: 24,
-    fontWeight: '800',
+    fontSize: 28,
+    fontWeight: '900',
     color: '#0F172A',
-    marginTop: 4,
+    letterSpacing: -0.5,
   },
   subtitle: {
-    fontSize: 13,
-    color: '#475569',
+    fontSize: 15,
+    color: '#64748B',
     marginTop: 6,
-    marginBottom: 18,
-    lineHeight: 19,
+    lineHeight: 22,
+  },
+  formBlock: {
+    gap: 8,
+  },
+  fieldLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#334155',
+    marginTop: 8,
+    marginBottom: 4,
   },
   errorBox: {
     backgroundColor: '#FEF2F2',
@@ -244,18 +271,17 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     fontSize: 13,
     fontWeight: '600',
-    marginBottom: 14,
+    marginBottom: 6,
   },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#F8FAFC',
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: '#E2E8F0',
     borderRadius: 14,
     paddingHorizontal: 14,
-    height: 52,
-    marginBottom: 12,
+    height: 54,
     gap: 10,
   },
   input: {
@@ -270,7 +296,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 6,
+    marginTop: 18,
   },
   primaryBtnText: {
     color: '#FFFFFF',
@@ -279,8 +305,8 @@ const styles = StyleSheet.create({
   },
   footerNote: {
     fontSize: 12,
-    color: '#64748B',
+    color: '#94A3B8',
     textAlign: 'center',
-    marginTop: 16,
+    marginTop: 28,
   },
 });

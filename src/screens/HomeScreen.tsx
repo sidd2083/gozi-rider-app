@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   ScrollView,
   StyleSheet,
@@ -10,20 +11,21 @@ import {
 import {
   ArrowRight,
   Banknote,
-  Bike,
-  CalendarClock,
   CheckCircle2,
   Clock,
-  Coffee,
-  Package,
+  MapPin,
+  Navigation,
+  PauseCircle,
   Power,
-  Wallet,
+  Target,
 } from 'lucide-react-native';
 import {
   canRiderGoOnline,
   formatRs,
   isTimeWithinRange,
+  riderMarkBusyAndReassignTx,
   toggleRiderOnlineStatus,
+  transitionAssignmentTx,
 } from '../services/riderService';
 import {
   Rider,
@@ -40,7 +42,8 @@ interface HomeScreenProps {
   todayBookings: RiderSlotBooking[];
   todayOvertime: RiderOvertimeRequest[];
   onOpenOrders: () => void;
-  onOpenEarnings: () => void;
+  onOpenMap: () => void;
+  onOpenRemittance: () => void;
   onOpenAccount: () => void;
 }
 
@@ -51,26 +54,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   todayBookings,
   todayOvertime,
   onOpenOrders,
-  onOpenEarnings,
+  onOpenMap,
+  onOpenRemittance,
   onOpenAccount,
 }) => {
   const [busy, setBusy] = useState(false);
   const isFullTime = (rider.riderType || 'PART_TIME') === 'FULL_TIME';
   const isOnline = rider.status === 'online' || rider.status === 'busy';
 
-  const now = new Date();
-  const nowMins = now.getHours() * 60 + now.getMinutes();
-
+  const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
   const activeSlot = todayBookings.find(
     (b) => b.status === 'BOOKED' && isTimeWithinRange(nowMins, b.startTime, b.endTime)
   );
   const nextSlot = todayBookings.find((b) => b.status === 'BOOKED');
-  const approvedOtToday = todayOvertime.filter(
-    (o) => o.status === 'approved' || o.status === 'modified'
-  );
 
-  const shiftStart = rider.shiftStartTime || config.defaultShiftStartTime;
-  const shiftEnd = rider.shiftEndTime || config.defaultShiftEndTime;
+  const shiftStart = rider.shiftStartTime || config.defaultShiftStartTime || '10:00';
+  const shiftEnd = rider.shiftEndTime || config.defaultShiftEndTime || '21:00';
+
+  const dailyTarget = Number((rider as any).dailyDeliveryTarget ?? 12) || 12;
+  const completedToday = Number(rider.todayDeliveries || 0);
+  const remainingObjective = Math.max(0, dailyTarget - completedToday);
+  const progressPct = Math.min(100, Math.round((completedToday / dailyTarget) * 100));
 
   const eligibility = canRiderGoOnline({
     rider,
@@ -96,263 +100,298 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     }
   };
 
-  const handleToggleBreak = async () => {
-    if (rider.currentOrderId) {
-      Alert.alert('Active Delivery', 'Complete your current delivery before taking a break.');
+  const handleReadyPress = async () => {
+    if (!activeAssignment) return;
+    if (activeAssignment.status === 'ASSIGNED' || activeAssignment.status === 'PENDING_ACK') {
+      setBusy(true);
+      try {
+        await transitionAssignmentTx({
+          assignment: activeAssignment,
+          nextStatus: 'READY',
+          config,
+        });
+        onOpenMap();
+      } catch (err: any) {
+        Alert.alert('Status Error', err?.message || 'Could not start navigation.');
+      } finally {
+        setBusy(false);
+      }
       return;
     }
-    setBusy(true);
-    try {
-      await toggleRiderOnlineStatus({
-        rider,
-        targetStatus: rider.status === 'on_break' ? 'online' : 'on_break',
-        todayBookings,
-        todayOvertime,
-        config,
-      });
-    } catch (err: any) {
-      Alert.alert('Break Update Failed', err?.message || 'Try again.');
-    } finally {
-      setBusy(false);
-    }
+    onOpenMap();
+  };
+
+  const handleIAmBusy = () => {
+    Alert.alert(
+      'Mark Yourself Busy?',
+      activeAssignment
+        ? 'Your current uncollected order will be safely reassigned to another rider without cancelling the customer order.'
+        : 'You will be set to Busy/Offline and will not receive new orders.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Yes, I Am Busy',
+          style: 'destructive',
+          onPress: async () => {
+            setBusy(true);
+            try {
+              await riderMarkBusyAndReassignTx({
+                rider,
+                assignment: activeAssignment,
+                reason: 'Rider pressed I AM BUSY from Home',
+              });
+              Alert.alert(
+                'Status Updated',
+                activeAssignment
+                  ? 'You are now Busy. Your order has been released for immediate reassignment.'
+                  : 'You are now Busy and offline.'
+              );
+            } catch (err: any) {
+              Alert.alert('Handover Required', err?.message || 'Could not release assignment.');
+            } finally {
+              setBusy(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Top Hero Card */}
-      <View style={[styles.heroCard, isOnline ? styles.heroOnline : styles.heroOffline]}>
-        <View style={styles.heroTop}>
+      {/* Availability & Shift Header */}
+      <View style={styles.topCard}>
+        <View style={styles.topRow}>
           <View style={{ flex: 1 }}>
-            <View style={styles.badgeRow}>
-              <View style={styles.typePill}>
-                <Text style={styles.typePillText}>
-                  {isFullTime ? 'FULL-TIME' : 'PART-TIME'}
-                </Text>
-              </View>
-              <Text style={styles.zoneText}>{rider.zone || 'Hetauda Central'}</Text>
+            <View style={styles.statusRow}>
+              <View style={[styles.dot, { backgroundColor: isOnline ? '#10B981' : '#94A3B8' }]} />
+              <Text style={styles.dutyText}>
+                {rider.status === 'busy'
+                  ? 'ON DELIVERY'
+                  : isOnline
+                    ? 'ONLINE & AVAILABLE'
+                    : 'OFFLINE / BUSY'}
+              </Text>
             </View>
-            <Text style={styles.riderName}>{rider.name}</Text>
-            <Text style={styles.riderSub}>
-              {rider.riderNumber} • {rider.vehicleNumber || 'Delivery Fleet'}
+            <Text style={styles.greeting}>{rider.name}</Text>
+            <Text style={styles.shiftLine}>
+              {isFullTime
+                ? `Shift: ${shiftStart} – ${shiftEnd}`
+                : activeSlot
+                  ? `Booked Shift: ${activeSlot.startTime} – ${activeSlot.endTime}`
+                  : nextSlot
+                    ? `Next Shift: ${nextSlot.startTime} – ${nextSlot.endTime}`
+                    : 'No Part-Time Shift Booked'}
             </Text>
           </View>
 
           <TouchableOpacity
-            style={[styles.powerBtn, isOnline ? styles.powerBtnOn : styles.powerBtnOff]}
+            style={[styles.toggleBtn, isOnline ? styles.toggleBtnOn : styles.toggleBtnOff]}
             onPress={handleToggleOnline}
             disabled={busy}
           >
-            <Power size={22} color={isOnline ? '#0F766E' : '#FFFFFF'} />
-            <Text style={[styles.powerText, { color: isOnline ? '#0F766E' : '#FFFFFF' }]}>
-              {rider.status === 'busy' ? 'BUSY' : isOnline ? 'ONLINE' : 'OFFLINE'}
-            </Text>
+            {busy ? (
+              <ActivityIndicator size="small" color={isOnline ? '#0F766E' : '#FFFFFF'} />
+            ) : (
+              <>
+                <Power size={18} color={isOnline ? '#0F766E' : '#FFFFFF'} />
+                <Text style={[styles.toggleText, { color: isOnline ? '#0F766E' : '#FFFFFF' }]}>
+                  {isOnline ? 'ON DUTY' : 'GO ONLINE'}
+                </Text>
+              </>
+            )}
           </TouchableOpacity>
         </View>
 
         {!isOnline && !eligibility.allowed ? (
-          <View style={styles.eligibilityNotice}>
-            <Text style={styles.eligibilityNoticeText}>{eligibility.reason}</Text>
-          </View>
+          <TouchableOpacity style={styles.warnBox} onPress={onOpenAccount}>
+            <Clock size={14} color="#B45309" />
+            <Text style={styles.warnText}>{eligibility.reason}</Text>
+          </TouchableOpacity>
         ) : null}
       </View>
 
-      {/* Active Delivery Banner */}
+      {/* Active Delivery Card */}
       {activeAssignment ? (
-        <TouchableOpacity style={styles.activeDeliveryCard} onPress={onOpenOrders}>
-          <View style={styles.activeDeliveryHeader}>
-            <View style={styles.pulseDot} />
-            <Text style={styles.activeDeliveryTag}>
-              {activeAssignment.status === 'PENDING_ACK'
-                ? 'NEW ORDER — TAP TO ACCEPT!'
-                : `ACTIVE DELIVERY • ${activeAssignment.status.replace(/_/g, ' ')}`}
+        <View style={styles.deliveryCard}>
+          <View style={styles.deliveryBadge}>
+            <Text style={styles.deliveryBadgeText}>
+              {activeAssignment.status === 'ASSIGNED' || activeAssignment.status === 'PENDING_ACK'
+                ? 'NEW ASSIGNED DELIVERY'
+                : activeAssignment.status.replace(/_/g, ' ')}
             </Text>
-            <ArrowRight size={18} color="#FFFFFF" />
+            <Text style={styles.deliveryNum}>#{activeAssignment.orderNumber}</Text>
           </View>
-          <Text style={styles.activeOrderNum}>
-            Order {activeAssignment.orderNumber} • {activeAssignment.shopNames[0] || 'Gozi Shop'}
-          </Text>
-          <Text style={styles.activeAddress} numberOfLines={1}>
-            Dropoff: {activeAssignment.customerAddress}
-          </Text>
-        </TouchableOpacity>
+
+          <View style={styles.stopSummary}>
+            <MapPin size={16} color="#0F766E" />
+            <Text style={styles.stopSummaryText} numberOfLines={2}>
+              {activeAssignment.shopNames.join(' → ')} → {activeAssignment.customerAddress}
+            </Text>
+          </View>
+
+          <View style={styles.deliveryActionRow}>
+            <TouchableOpacity style={styles.readyBtn} onPress={handleReadyPress} disabled={busy}>
+              <Navigation size={18} color="#FFFFFF" />
+              <Text style={styles.readyBtnText}>
+                {activeAssignment.status === 'ASSIGNED' || activeAssignment.status === 'PENDING_ACK'
+                  ? 'READY — START ROUTE'
+                  : 'OPEN NAVIGATION'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.detailsBtn} onPress={onOpenOrders}>
+              <Text style={styles.detailsBtnText}>Details</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
       ) : (
-        <View style={styles.idleCard}>
-          <Bike size={22} color="#0F766E" />
+        <View style={styles.idleBox}>
+          <CheckCircle2 size={22} color="#0F766E" />
           <View style={{ flex: 1 }}>
             <Text style={styles.idleTitle}>
-              {isOnline ? 'Waiting for Next Assignment' : 'You are currently Offline'}
+              {isOnline ? 'Ready for Assignments' : 'Currently Offline'}
             </Text>
             <Text style={styles.idleSub}>
               {isOnline
-                ? 'Stay near high-demand zones on the Map tab for faster pickups.'
-                : 'Go Online when your shift or booked slot is active.'}
+                ? 'Orders will be assigned automatically with a sound alert.'
+                : 'Switch Online when your shift is active to receive deliveries.'}
             </Text>
           </View>
         </View>
       )}
 
-      {/* Key Today Metrics */}
-      <View style={styles.gridRow}>
-        <View style={styles.metricCard}>
-          <Package size={20} color="#0F766E" />
-          <Text style={styles.metricVal}>{rider.todayDeliveries || 0}</Text>
-          <Text style={styles.metricLabel}>Today Deliveries</Text>
+      {/* Daily Objective */}
+      <View style={styles.objectiveCard}>
+        <View style={styles.objHeader}>
+          <Target size={18} color="#0F766E" />
+          <Text style={styles.objTitle}>
+            {isFullTime ? "Today's Delivery Objective" : "Today's Completed Deliveries"}
+          </Text>
+          <Text style={styles.objCounter}>
+            {isFullTime ? `${completedToday} / ${dailyTarget}` : `${completedToday}`}
+          </Text>
         </View>
 
-        <TouchableOpacity style={styles.metricCard} onPress={onOpenEarnings}>
-          <Wallet size={20} color="#0F766E" />
-          <Text style={styles.metricVal}>{formatRs(rider.todayEarnings || 0)}</Text>
-          <Text style={styles.metricLabel}>
-            {isFullTime ? 'Today Overtime' : 'Today Earnings'}
+        {isFullTime ? (
+          <>
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
+            </View>
+            <Text style={styles.objSub}>
+              {remainingObjective > 0
+                ? `${remainingObjective} more delivery order${remainingObjective > 1 ? 's' : ''} remaining to finish today's objective.`
+                : 'Daily objective completed! Any extra deliveries today count automatically.'}
+            </Text>
+          </>
+        ) : (
+          <Text style={styles.objSub}>
+            Each completed parent customer order counts as 1 delivery job.
           </Text>
-        </TouchableOpacity>
+        )}
       </View>
 
-      {/* Separate Cash To Deposit Card */}
-      <TouchableOpacity style={styles.cashCard} onPress={onOpenEarnings}>
-        <View style={styles.cashIconBox}>
-          <Banknote size={22} color="#B45309" />
-        </View>
+      {/* Cash Remittance Summary (Strictly separate from earnings) */}
+      <TouchableOpacity style={styles.remitBar} onPress={onOpenRemittance}>
+        <Banknote size={20} color="#B45309" />
         <View style={{ flex: 1 }}>
-          <Text style={styles.cashTitle}>OUTSTANDING REMITTANCE TO GOZI</Text>
-          <Text style={styles.cashValue}>{formatRs(rider.cashToDeposit || 0)}</Text>
-          <Text style={styles.cashHint}>Customer money collected • Tap to request remittance confirmation</Text>
+          <Text style={styles.remitLabel}>CASH TO REMIT TO GOZI</Text>
+          <Text style={styles.remitVal}>{formatRs(rider.cashToDeposit || 0)}</Text>
         </View>
         <ArrowRight size={18} color="#B45309" />
       </TouchableOpacity>
 
-      {/* Full-Time vs Part-Time Dedicated Card */}
-      {isFullTime ? (
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <Clock size={18} color="#0F766E" />
-            <Text style={styles.sectionTitle}>Today&apos;s Full-Time Shift</Text>
-            {rider.breakEnabled !== false ? (
-              <TouchableOpacity style={styles.breakBtn} onPress={handleToggleBreak} disabled={busy}>
-                <Coffee size={14} color="#0F766E" />
-                <Text style={styles.breakBtnText}>
-                  {rider.status === 'on_break' ? 'End Break' : 'Take Break'}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Scheduled Shift</Text>
-            <Text style={styles.infoVal}>
-              {shiftStart} – {shiftEnd}
-            </Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Monthly Base Salary</Text>
-            <Text style={styles.infoVal}>
-              {formatRs(rider.monthlySalary ?? config.defaultFullTimeSalary)}
-            </Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Daily Objective (12 Deliveries)</Text>
-            <Text style={styles.infoVal}>
-              {rider.todayDeliveries || 0} / {(rider as any).dailyDeliveryTarget ?? 12}
-              {(rider.todayDeliveries || 0) >= ((rider as any).dailyDeliveryTarget ?? 12)
-                ? ' (Objective Complete!)'
-                : ''}
-            </Text>
-          </View>
-
-          <TouchableOpacity style={styles.linkBtn} onPress={onOpenAccount}>
-            <Text style={styles.linkBtnText}>View 12-Order Target & Shift Rules</Text>
-            <ArrowRight size={15} color="#0F766E" />
-          </TouchableOpacity>
-        </View>
-      ) : (
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <CalendarClock size={18} color="#0F766E" />
-            <Text style={styles.sectionTitle}>Part-Time Slot & Share</Text>
-          </View>
-
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Current / Next Slot</Text>
-            <Text style={styles.infoVal}>
-              {activeSlot
-                ? `${activeSlot.startTime} – ${activeSlot.endTime} (Active)`
-                : nextSlot
-                  ? `${nextSlot.startTime} – ${nextSlot.endTime}`
-                  : 'No slot booked today'}
-            </Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Order Payout Range</Text>
-            <Text style={styles.infoVal}>
-              Rs. {config.payoutPartTimeMinRs ?? 20}–{config.payoutPartTimeMaxRs ?? 50} (Night 9-12: Rs. {config.payoutNightMinRs ?? 30}–{config.payoutNightMaxRs ?? 60})
-            </Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Lifetime Deliveries</Text>
-            <Text style={styles.infoVal}>{rider.totalDeliveries || 0}</Text>
-          </View>
-
-          <TouchableOpacity style={styles.linkBtn} onPress={onOpenAccount}>
-            <CheckCircle2 size={15} color="#0F766E" />
-            <Text style={styles.linkBtnText}>Browse & Reserve Slots</Text>
-            <ArrowRight size={15} color="#0F766E" />
-          </TouchableOpacity>
-        </View>
-      )}
+      {/* I AM BUSY Action */}
+      <TouchableOpacity style={styles.busyBtn} onPress={handleIAmBusy} disabled={busy}>
+        <PauseCircle size={18} color="#B91C1C" />
+        <Text style={styles.busyBtnText}>I AM BUSY</Text>
+      </TouchableOpacity>
     </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F1F5F9' },
+  container: { flex: 1, backgroundColor: '#F8FAFC' },
   content: { padding: 16, paddingBottom: 32, gap: 14 },
-  heroCard: {
-    borderRadius: 22,
+  topCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
     padding: 18,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 12,
   },
-  heroOnline: { backgroundColor: '#0F766E' },
-  heroOffline: { backgroundColor: '#1E293B' },
-  heroTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
-  typePill: {
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+  topRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  dutyText: { fontSize: 11, fontWeight: '900', color: '#475569', letterSpacing: 0.6 },
+  greeting: { fontSize: 22, fontWeight: '900', color: '#0F172A' },
+  shiftLine: { fontSize: 13, fontWeight: '600', color: '#64748B', marginTop: 2 },
+  toggleBtn: {
+    paddingHorizontal: 14,
+    height: 46,
+    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  toggleBtnOn: { backgroundColor: '#ECFDF5', borderWidth: 1.5, borderColor: '#0F766E' },
+  toggleBtnOff: { backgroundColor: '#0F766E' },
+  toggleText: { fontSize: 12, fontWeight: '900' },
+  warnBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFBEB',
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  warnText: { flex: 1, fontSize: 12, fontWeight: '600', color: '#92400E' },
+  deliveryCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 2,
+    borderColor: '#0F766E',
+    gap: 14,
+  },
+  deliveryBadge: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  deliveryBadgeText: {
+    fontSize: 11,
+    fontWeight: '900',
+    color: '#0F766E',
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: 99,
   },
-  typePillText: { color: '#FFFFFF', fontSize: 10, fontWeight: '900', letterSpacing: 0.6 },
-  zoneText: { color: '#CBD5E1', fontSize: 12, fontWeight: '700' },
-  riderName: { color: '#FFFFFF', fontSize: 21, fontWeight: '800' },
-  riderSub: { color: '#E2E8F0', fontSize: 12, fontWeight: '600', marginTop: 2 },
-  powerBtn: {
-    width: 82,
-    height: 74,
-    borderRadius: 18,
+  deliveryNum: { fontSize: 15, fontWeight: '900', color: '#0F172A' },
+  stopSummary: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  stopSummaryText: { flex: 1, fontSize: 14, fontWeight: '700', color: '#1E293B', lineHeight: 20 },
+  deliveryActionRow: { flexDirection: 'row', gap: 10 },
+  readyBtn: {
+    flex: 1,
+    height: 50,
+    backgroundColor: '#0F766E',
+    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  readyBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '900' },
+  detailsBtn: {
+    paddingHorizontal: 16,
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 4,
   },
-  powerBtnOn: { backgroundColor: '#FFFFFF' },
-  powerBtnOff: { backgroundColor: '#334155', borderWidth: 1, borderColor: '#475569' },
-  powerText: { fontSize: 11, fontWeight: '900', letterSpacing: 0.5 },
-  eligibilityNotice: {
-    marginTop: 12,
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 12,
-    padding: 10,
-  },
-  eligibilityNoticeText: { color: '#FDE68A', fontSize: 12, fontWeight: '600' },
-  activeDeliveryCard: {
-    backgroundColor: '#EA580C',
-    borderRadius: 18,
-    padding: 16,
-  },
-  activeDeliveryHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  pulseDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#FEF08A' },
-  activeDeliveryTag: { flex: 1, color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
-  activeOrderNum: { color: '#FFFFFF', fontSize: 17, fontWeight: '800', marginTop: 8 },
-  activeAddress: { color: '#FFEDD5', fontSize: 13, fontWeight: '600', marginTop: 2 },
-  idleCard: {
+  detailsBtnText: { color: '#0F172A', fontSize: 13, fontWeight: '800' },
+  idleBox: {
     backgroundColor: '#FFFFFF',
     borderRadius: 18,
     padding: 16,
@@ -364,76 +403,47 @@ const styles = StyleSheet.create({
   },
   idleTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' },
   idleSub: { fontSize: 12, color: '#64748B', marginTop: 2 },
-  gridRow: { flexDirection: 'row', gap: 12 },
-  metricCard: {
-    flex: 1,
+  objectiveCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 16,
+    borderRadius: 20,
+    padding: 18,
     borderWidth: 1,
     borderColor: '#E2E8F0',
+    gap: 10,
   },
-  metricVal: { fontSize: 22, fontWeight: '900', color: '#0F172A', marginTop: 8 },
-  metricLabel: { fontSize: 12, fontWeight: '700', color: '#64748B', marginTop: 2 },
-  cashCard: {
+  objHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  objTitle: { flex: 1, fontSize: 14, fontWeight: '800', color: '#0F172A' },
+  objCounter: { fontSize: 18, fontWeight: '900', color: '#0F766E' },
+  progressTrack: {
+    height: 10,
+    backgroundColor: '#E2E8F0',
+    borderRadius: 99,
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', backgroundColor: '#0F766E', borderRadius: 99 },
+  objSub: { fontSize: 12, color: '#64748B', fontWeight: '600' },
+  remitBar: {
     backgroundColor: '#FFFBEB',
     borderColor: '#FDE68A',
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderRadius: 18,
     padding: 16,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
-  cashIconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: '#FEF3C7',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  cashTitle: { fontSize: 11, fontWeight: '900', color: '#92400E', letterSpacing: 0.5 },
-  cashValue: { fontSize: 20, fontWeight: '900', color: '#B45309', marginTop: 2 },
-  cashHint: { fontSize: 11, color: '#92400E', marginTop: 2 },
-  sectionCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    gap: 10,
-  },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
-  sectionTitle: { flex: 1, fontSize: 15, fontWeight: '800', color: '#0F172A' },
-  breakBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#CCFBF1',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 99,
-  },
-  breakBtnText: { fontSize: 11, fontWeight: '800', color: '#0F766E' },
-  infoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-  },
-  infoLabel: { fontSize: 13, color: '#64748B', fontWeight: '600' },
-  infoVal: { fontSize: 13, color: '#0F172A', fontWeight: '800' },
-  linkBtn: {
-    marginTop: 4,
+  remitLabel: { fontSize: 11, fontWeight: '900', color: '#92400E', letterSpacing: 0.4 },
+  remitVal: { fontSize: 18, fontWeight: '900', color: '#B45309', marginTop: 2 },
+  busyBtn: {
+    height: 50,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#FECACA',
+    backgroundColor: '#FEF2F2',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    backgroundColor: '#F0FDFA',
-    paddingVertical: 11,
-    borderRadius: 12,
+    gap: 8,
   },
-  linkBtnText: { fontSize: 13, fontWeight: '800', color: '#0F766E' },
+  busyBtnText: { fontSize: 14, fontWeight: '900', color: '#B91C1C' },
 });

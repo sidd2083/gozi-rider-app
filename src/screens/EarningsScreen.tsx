@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -9,57 +9,47 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import {
-  AlertCircle,
-  Banknote,
-  ShieldAlert,
-  Wallet,
-} from 'lucide-react-native';
-import {
-  declareCashDeposit,
-  disputePenalty,
-  formatRs,
-} from '../services/riderService';
-import {
-  Rider,
-  RiderCashLedgerEntry,
-  RiderFinancialLedgerEntry,
-  RiderOpsConfig,
-  RiderPenalty,
-} from '../types/rider';
+import { Banknote, CheckCircle2 } from 'lucide-react-native';
+import { declareCashDeposit, formatRs } from '../services/riderService';
+import { Rider, RiderCashLedgerEntry } from '../types/rider';
 
 interface EarningsScreenProps {
   rider: Rider;
-  config: RiderOpsConfig;
-  financialLedger: RiderFinancialLedgerEntry[];
   cashLedger: RiderCashLedgerEntry[];
-  penalties: RiderPenalty[];
 }
 
 export const EarningsScreen: React.FC<EarningsScreenProps> = ({
   rider,
-  config,
-  financialLedger,
   cashLedger,
-  penalties,
 }) => {
-  const isFullTime = (rider.riderType || 'PART_TIME') === 'FULL_TIME';
-
-  // Deposit modal
   const [depositModal, setDepositModal] = useState(false);
   const [depositAmount, setDepositAmount] = useState(String(rider.cashToDeposit || ''));
   const [depositMethod, setDepositMethod] = useState<'CASH_HUB' | 'ESEWA' | 'KHALTI' | 'BANK'>('CASH_HUB');
   const [depositRef, setDepositRef] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Dispute modal
-  const [disputeTarget, setDisputeTarget] = useState<RiderPenalty | null>(null);
-  const [disputeReason, setDisputeReason] = useState('');
+  const totals = useMemo(() => {
+    const collected = cashLedger
+      .filter((c) => c.type === 'COD_COLLECTED')
+      .reduce((sum, c) => sum + Number(c.amount || 0), 0);
+    const remitted = cashLedger
+      .filter((c) => c.type === 'DEPOSIT_DECLARED' && c.status === 'CONFIRMED')
+      .reduce((sum, c) => sum + Number(c.amount || 0), 0);
+    return {
+      collected,
+      remitted,
+      outstanding: Math.max(0, Number(rider.cashToDeposit || 0)),
+    };
+  }, [cashLedger, rider.cashToDeposit]);
 
-  const handleSubmitDeposit = async () => {
+  const handleSubmitRemittance = async () => {
     const amt = Number(depositAmount);
     if (!amt || amt <= 0) {
-      Alert.alert('Invalid Amount', 'Enter a valid deposit amount in Rs.');
+      Alert.alert('Invalid Amount', 'Enter a valid amount handed over in Rs.');
+      return;
+    }
+    if (totals.outstanding > 0 && amt > totals.outstanding) {
+      Alert.alert('Exceeds Outstanding', `Your outstanding remittance is ${formatRs(totals.outstanding)}.`);
       return;
     }
     setSubmitting(true);
@@ -73,24 +63,12 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
       });
       setDepositModal(false);
       setDepositRef('');
-      Alert.alert('Deposit Submitted', 'Gozi Admin will verify and clear your cash balance shortly.');
+      Alert.alert(
+        'Remittance Request Sent',
+        'Gozi Admin will physically verify the cash and confirm received.'
+      );
     } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Failed to submit deposit.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleSubmitDispute = async () => {
-    if (!disputeTarget) return;
-    setSubmitting(true);
-    try {
-      await disputePenalty(disputeTarget.id, disputeReason);
-      setDisputeTarget(null);
-      setDisputeReason('');
-      Alert.alert('Dispute Sent', 'Admin will review your dispute.');
-    } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Could not submit dispute.');
+      Alert.alert('Error', err?.message || 'Failed to submit remittance request.');
     } finally {
       setSubmitting(false);
     }
@@ -98,79 +76,55 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Earnings Summary */}
-      <View style={styles.summaryCard}>
-        <View style={styles.rowHeader}>
-          <Wallet size={20} color="#FFFFFF" />
-          <Text style={styles.summaryTag}>
-            {isFullTime ? 'FULL-TIME SALARY & OVERTIME' : 'PART-TIME DELIVERY EARNINGS'}
-          </Text>
-        </View>
-        {isFullTime ? (
-          <>
-            <Text style={styles.bigVal}>
-              {formatRs(rider.monthlySalary ?? config.defaultFullTimeSalary)}
-              <Text style={styles.perMonth}> / month</Text>
-            </Text>
-            <View style={styles.splitRow}>
-              <Text style={styles.splitText}>
-                Today Deliveries: {rider.todayDeliveries || 0} / 12
-              </Text>
-              <Text style={styles.splitText}>
-                Pending Incentives: {formatRs(rider.unpaidBalance || 0)}
-              </Text>
-            </View>
-          </>
-        ) : (
-          <>
-            <Text style={styles.bigVal}>{formatRs(rider.unpaidBalance || 0)}</Text>
-            <Text style={styles.subCaption}>Pending Payout Balance</Text>
-            <View style={styles.splitRow}>
-              <Text style={styles.splitText}>
-                Today Deliveries: {rider.todayDeliveries || 0}
-              </Text>
-              <Text style={styles.splitText}>
-                Lifetime Earned: {formatRs(rider.totalEarnings || 0)}
-              </Text>
-            </View>
-          </>
-        )}
-      </View>
-
-      {/* Separate Remittance Card */}
-      <View style={styles.cashBox}>
-        <View style={styles.cashHeader}>
+      {/* Outstanding Remittance Card */}
+      <View style={styles.heroCard}>
+        <View style={styles.heroTop}>
           <Banknote size={22} color="#B45309" />
           <View style={{ flex: 1 }}>
-            <Text style={styles.cashLabel}>OUTSTANDING REMITTANCE TO GOZI</Text>
-            <Text style={styles.cashSub}>Customer money collected on behalf of Gozi</Text>
+            <Text style={styles.heroTag}>CUSTOMER MONEY TO REMIT TO GOZI</Text>
+            <Text style={styles.heroSub}>
+              Cash collected from COD orders only (does not include online payments).
+            </Text>
           </View>
-          <Text style={styles.cashAmount}>{formatRs(rider.cashToDeposit || 0)}</Text>
+        </View>
+
+        <Text style={styles.bigVal}>{formatRs(totals.outstanding)}</Text>
+        <Text style={styles.bigSub}>Outstanding Remittance Balance</Text>
+
+        <View style={styles.statsRow}>
+          <View style={styles.statBox}>
+            <Text style={styles.statLabel}>Collected Cash</Text>
+            <Text style={styles.statNum}>{formatRs(totals.collected)}</Text>
+          </View>
+          <View style={styles.statBox}>
+            <Text style={styles.statLabel}>Remitted</Text>
+            <Text style={[styles.statNum, { color: '#059669' }]}>{formatRs(totals.remitted)}</Text>
+          </View>
         </View>
 
         <TouchableOpacity
-          style={styles.depositBtn}
+          style={styles.remitBtn}
           onPress={() => {
-            setDepositAmount(String(rider.cashToDeposit || ''));
+            setDepositAmount(String(totals.outstanding || ''));
             setDepositModal(true);
           }}
         >
-          <Text style={styles.depositBtnText}>REQUEST REMITTANCE CONFIRMATION</Text>
+          <CheckCircle2 size={18} color="#FFFFFF" />
+          <Text style={styles.remitBtnText}>REQUEST REMITTANCE CONFIRMATION</Text>
         </TouchableOpacity>
       </View>
 
-      {/* Cash Deposit & COD History */}
-      <Text style={styles.secTitle}>Cash Reconciliation Ledger</Text>
+      <Text style={styles.secTitle}>Remittance & COD Ledger</Text>
       {cashLedger.length === 0 ? (
-        <Text style={styles.emptyText}>No COD collections or deposits yet.</Text>
+        <Text style={styles.emptyText}>No customer COD collections or remittances yet.</Text>
       ) : (
-        cashLedger.slice(0, 8).map((c) => (
+        cashLedger.map((c) => (
           <View key={c.id} style={styles.ledgerRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.ledgerTitle}>
                 {c.type === 'COD_COLLECTED'
-                  ? `COD Collected (${c.orderNumber || 'Order'})`
-                  : `Deposit (${c.method || 'CASH_HUB'})`}
+                  ? `COD Collected (#${c.orderNumber || 'Order'})`
+                  : `Remittance (${c.method || 'CASH_HUB'})`}
               </Text>
               <Text style={styles.ledgerMeta}>
                 {c.date} • {c.status.replace(/_/g, ' ')}
@@ -190,74 +144,23 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
         ))
       )}
 
-      {/* Earnings Financial Ledger */}
-      <Text style={styles.secTitle}>Delivery Earnings Ledger</Text>
-      {financialLedger.length === 0 ? (
-        <Text style={styles.emptyText}>
-          {isFullTime
-            ? 'Normal shift deliveries are covered by your monthly salary. Approved overtime deliveries appear here.'
-            : 'Completed delivery shares will appear here.'}
-        </Text>
-      ) : (
-        financialLedger.slice(0, 10).map((f) => (
-          <View key={f.id} style={styles.ledgerRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.ledgerTitle}>
-                {f.orderNumber || f.entryType.replace(/_/g, ' ')}
-              </Text>
-              <Text style={styles.ledgerMeta}>
-                {f.date} • {f.note || 'Completed Order Payout'}
-              </Text>
-            </View>
-            <Text style={[styles.ledgerAmt, { color: '#0F766E' }]}>
-              +{formatRs(f.riderAmount)}
-            </Text>
-          </View>
-        ))
-      )}
-
-      {/* Penalties & Disputes */}
-      <View style={styles.penHeader}>
-        <ShieldAlert size={18} color="#DC2626" />
-        <Text style={[styles.secTitle, { marginTop: 0 }]}>Missed Assignments & Penalties</Text>
-      </View>
-      {penalties.length === 0 ? (
-        <Text style={styles.emptyText}>Zero penalties. Great work!</Text>
-      ) : (
-        penalties.map((p) => (
-          <View key={p.id} style={styles.penaltyRow}>
-            <AlertCircle size={18} color="#DC2626" />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.ledgerTitle}>
-                {p.orderNumber ? `Order ${p.orderNumber}` : p.reason} • {formatRs(p.amount)}
-              </Text>
-              <Text style={styles.ledgerMeta}>{p.description}</Text>
-              <Text style={styles.penStatus}>Status: {p.status}</Text>
-            </View>
-            {p.status === 'ACTIVE' ? (
-              <TouchableOpacity
-                style={styles.disputeBtn}
-                onPress={() => setDisputeTarget(p)}
-              >
-                <Text style={styles.disputeBtnText}>Dispute</Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-        ))
-      )}
-
-      {/* Deposit Modal */}
+      {/* Remittance Request Modal */}
       <Modal visible={depositModal} transparent animationType="slide">
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Declare Cash Deposit</Text>
+            <Text style={styles.modalTitle}>Submit Cash at Gozi Office</Text>
+            <Text style={styles.modalSub}>
+              Enter the exact amount you are handing over now. Partial remittance is supported; Admin must click Confirm Received to clear your balance.
+            </Text>
+
             <TextInput
-              style={styles.input}
+              style={styles.modalInput}
+              keyboardType="number-pad"
               placeholder="Amount in Rs."
-              keyboardType="numeric"
               value={depositAmount}
               onChangeText={setDepositAmount}
             />
+
             <View style={styles.methodRow}>
               {(['CASH_HUB', 'ESEWA', 'KHALTI', 'BANK'] as const).map((m) => (
                 <TouchableOpacity
@@ -266,60 +169,33 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
                   onPress={() => setDepositMethod(m)}
                 >
                   <Text
-                    style={[
-                      styles.methodText,
-                      depositMethod === m && styles.methodTextActive,
-                    ]}
+                    style={[styles.methodText, depositMethod === m && { color: '#FFFFFF' }]}
                   >
                     {m.replace('_', ' ')}
                   </Text>
                 </TouchableOpacity>
               ))}
             </View>
-            <TextInput
-              style={styles.input}
-              placeholder="Transaction / Receipt Reference (optional)"
-              value={depositRef}
-              onChangeText={setDisputeRefSafe(setDepositRef)}
-            />
-            <View style={styles.modalBtns}>
-              <TouchableOpacity style={styles.cancelBtn} onPress={() => setDepositModal(false)}>
-                <Text style={styles.cancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.confirmBtn}
-                onPress={handleSubmitDeposit}
-                disabled={submitting}
-              >
-                <Text style={styles.confirmBtnText}>Submit</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
 
-      {/* Dispute Modal */}
-      <Modal visible={Boolean(disputeTarget)} transparent animationType="fade">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Dispute Penalty</Text>
             <TextInput
-              style={[styles.input, { height: 80, textAlignVertical: 'top', paddingTop: 10 }]}
-              placeholder="Explain why you missed or shouldn't be penalized..."
-              multiline
-              value={disputeReason}
-              onChangeText={setDisputeReason}
+              style={styles.modalInput}
+              placeholder="Office Receipt / Reference (Optional)"
+              value={depositRef}
+              onChangeText={setDepositRef}
             />
+
             <View style={styles.modalBtns}>
-              <TouchableOpacity style={styles.cancelBtn} onPress={() => setDisputeTarget(null)}>
-                <Text style={styles.cancelBtnText}>Cancel</Text>
+              <TouchableOpacity style={styles.modalCancel} onPress={() => setDepositModal(false)}>
+                <Text style={styles.modalCancelText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={styles.confirmBtn}
-                onPress={handleSubmitDispute}
+                style={styles.modalConfirm}
+                onPress={handleSubmitRemittance}
                 disabled={submitting}
               >
-                <Text style={styles.confirmBtnText}>Send Dispute</Text>
+                <Text style={styles.modalConfirmText}>
+                  {submitting ? 'Sending...' : 'Send Request'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -329,120 +205,106 @@ export const EarningsScreen: React.FC<EarningsScreenProps> = ({
   );
 };
 
-function setDisputeRefSafe(setter: (v: string) => void) {
-  return (text: string) => setter(text);
-}
-
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F1F5F9' },
+  container: { flex: 1, backgroundColor: '#F8FAFC' },
   content: { padding: 16, paddingBottom: 36, gap: 12 },
-  summaryCard: { backgroundColor: '#0F766E', borderRadius: 20, padding: 18 },
-  rowHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  summaryTag: { color: '#CCFBF1', fontSize: 11, fontWeight: '900', letterSpacing: 0.7 },
-  bigVal: { color: '#FFFFFF', fontSize: 28, fontWeight: '900', marginTop: 10 },
-  perMonth: { fontSize: 14, fontWeight: '600', color: '#CCFBF1' },
-  subCaption: { color: '#CCFBF1', fontSize: 12, fontWeight: '600' },
-  splitRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 12 },
-  splitText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
-  cashBox: {
+  heroCard: {
     backgroundColor: '#FFFBEB',
+    borderRadius: 22,
+    padding: 18,
     borderWidth: 1.5,
     borderColor: '#FDE68A',
-    borderRadius: 18,
-    padding: 16,
-    gap: 12,
   },
-  cashHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  cashLabel: { fontSize: 12, fontWeight: '900', color: '#92400E' },
-  cashSub: { fontSize: 11, color: '#B45309' },
-  cashAmount: { fontSize: 20, fontWeight: '900', color: '#B45309' },
-  depositBtn: {
-    backgroundColor: '#D97706',
-    height: 44,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
+  heroTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  heroTag: { fontSize: 11, fontWeight: '900', color: '#92400E', letterSpacing: 0.6 },
+  heroSub: { fontSize: 12, color: '#78350F', marginTop: 2 },
+  bigVal: { fontSize: 32, fontWeight: '900', color: '#B45309', marginTop: 14 },
+  bigSub: { fontSize: 12, fontWeight: '700', color: '#92400E', marginBottom: 14 },
+  statsRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  statBox: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
   },
-  depositBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
-  secTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A', marginTop: 6 },
-  emptyText: { fontSize: 13, color: '#64748B' },
-  ledgerRow: {
+  statLabel: { fontSize: 11, fontWeight: '700', color: '#64748B' },
+  statNum: { fontSize: 16, fontWeight: '900', color: '#0F172A', marginTop: 3 },
+  remitBtn: {
+    backgroundColor: '#B45309',
+    height: 50,
+    borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  remitBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '900' },
+  secTitle: { fontSize: 14, fontWeight: '900', color: '#0F172A', marginTop: 6 },
+  emptyText: { fontSize: 13, color: '#64748B' },
+  ledgerRow: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
     padding: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },
   ledgerTitle: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
   ledgerMeta: { fontSize: 11, color: '#64748B', marginTop: 2 },
-  ledgerAmt: { fontSize: 14, fontWeight: '900' },
-  penHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
-  penaltyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 12,
-  },
-  penStatus: { fontSize: 11, fontWeight: '800', color: '#B91C1C', marginTop: 2 },
-  disputeBtn: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#FCA5A5',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
-  disputeBtnText: { fontSize: 12, fontWeight: '800', color: '#B91C1C' },
+  ledgerAmt: { fontSize: 15, fontWeight: '900' },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15,23,42,0.55)',
-    justifyContent: 'center',
-    padding: 20,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
   },
-  modalCard: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 20, gap: 12 },
-  modalTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
-  input: {
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    gap: 12,
+  },
+  modalTitle: { fontSize: 18, fontWeight: '900', color: '#0F172A' },
+  modalSub: { fontSize: 13, color: '#475569', lineHeight: 19 },
+  modalInput: {
+    borderWidth: 1.5,
     borderColor: '#CBD5E1',
     borderRadius: 12,
-    paddingHorizontal: 12,
-    height: 46,
-    fontSize: 14,
+    paddingHorizontal: 14,
+    height: 48,
+    fontSize: 15,
+    fontWeight: '700',
   },
   methodRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   methodChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 10,
     backgroundColor: '#F1F5F9',
   },
   methodChipActive: { backgroundColor: '#0F766E' },
-  methodText: { fontSize: 11, fontWeight: '800', color: '#475569' },
-  methodTextActive: { color: '#FFFFFF' },
-  modalBtns: { flexDirection: 'row', gap: 10 },
-  cancelBtn: {
+  methodText: { fontSize: 11, fontWeight: '800', color: '#334155' },
+  modalBtns: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  modalCancel: {
     flex: 1,
-    height: 44,
+    height: 48,
     borderRadius: 12,
     backgroundColor: '#F1F5F9',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  cancelBtnText: { fontWeight: '800', color: '#475569' },
-  confirmBtn: {
+  modalCancelText: { fontWeight: '800', color: '#475569' },
+  modalConfirm: {
     flex: 1,
-    height: 44,
+    height: 48,
     borderRadius: 12,
-    backgroundColor: '#0F766E',
+    backgroundColor: '#B45309',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  confirmBtnText: { fontWeight: '800', color: '#FFFFFF' },
+  modalConfirmText: { fontWeight: '800', color: '#FFFFFF' },
 });

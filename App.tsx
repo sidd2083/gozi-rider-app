@@ -186,11 +186,11 @@ export default function App() {
             .slice(0, 25);
           setAssignments(list);
 
-          const pending = list.find((a) => a.status === 'PENDING_ACK');
-          if (pending && alertedAssignmentIdRef.current !== pending.id) {
-            alertedAssignmentIdRef.current = pending.id;
-            triggerLoudAssignmentAlert(pending.orderNumber, pending.shopNames[0] || 'Gozi Shop');
-            navigateTab('orders');
+          const incoming = list.find((a) => a.status === 'ASSIGNED' || a.status === 'PENDING_ACK');
+          if (incoming && alertedAssignmentIdRef.current !== incoming.id) {
+            alertedAssignmentIdRef.current = incoming.id;
+            triggerLoudAssignmentAlert(incoming.orderNumber, incoming.shopNames[0] || 'Gozi Shop');
+            navigateTab('home');
           }
         },
         (err) => console.warn('riderAssignments listener error:', err)
@@ -282,7 +282,7 @@ export default function App() {
   if (!account || !rider) {
     return (
       <SafeAreaProvider>
-        <StatusBar style="light" />
+        <StatusBar style="dark" />
         <LoginScreen
           onAuthenticated={(r, acc) => {
             setRider(r);
@@ -295,7 +295,7 @@ export default function App() {
 
   const activeAssignment =
     assignments.find((a) =>
-      ['PENDING_ACK', 'READY', 'ARRIVED_AT_SHOP', 'PICKED_UP'].includes(a.status)
+      ['ASSIGNED', 'PENDING_ACK', 'READY', 'ARRIVED_AT_SHOP', 'PICKED_UP'].includes(a.status)
     ) || null;
   const recentAssignments = assignments.filter((a) => a.id !== activeAssignment?.id);
   const today = todayDateString();
@@ -317,7 +317,8 @@ export default function App() {
               todayBookings={todayBookings}
               todayOvertime={todayOvertime}
               onOpenOrders={() => navigateTab('orders')}
-              onOpenEarnings={() => navigateTab('earnings')}
+              onOpenMap={() => navigateTab('map')}
+              onOpenRemittance={() => navigateTab('earnings')}
               onOpenAccount={() => navigateTab('account')}
             />
           )}
@@ -326,19 +327,19 @@ export default function App() {
               activeAssignment={activeAssignment}
               recentAssignments={recentAssignments}
               config={config}
+              onOpenMap={() => navigateTab('map')}
             />
           )}
           {activeTab === 'map' && (
-            <MapScreen rider={rider} activeAssignment={activeAssignment} hotspots={hotspots} />
+            <MapScreen
+              rider={rider}
+              activeAssignment={activeAssignment}
+              hotspots={hotspots}
+              onOpenOrders={() => navigateTab('orders')}
+            />
           )}
           {activeTab === 'earnings' && (
-            <EarningsScreen
-              rider={rider}
-              config={config}
-              financialLedger={financialLedger}
-              cashLedger={cashLedger}
-              penalties={penalties}
-            />
+            <EarningsScreen rider={rider} cashLedger={cashLedger} />
           )}
           {activeTab === 'account' && (
             <AccountScreen
@@ -346,7 +347,6 @@ export default function App() {
               config={config}
               slots={slots}
               bookings={bookings}
-              overtimeRequests={overtimeRequests}
             />
           )}
         </View>
@@ -356,10 +356,10 @@ export default function App() {
           {(
             [
               { key: 'home', label: 'Home', Icon: Home },
-              { key: 'orders', label: 'Orders', Icon: Package, badge: activeAssignment ? 1 : 0 },
+              { key: 'orders', label: 'Delivery', Icon: Package, badge: activeAssignment ? 1 : 0 },
               { key: 'map', label: 'Map', Icon: Map },
-              { key: 'earnings', label: 'Earnings', Icon: Wallet },
-              { key: 'account', label: 'Account', Icon: User },
+              { key: 'earnings', label: 'Remit', Icon: Wallet },
+              { key: 'account', label: 'Profile', Icon: User },
             ] as const
           ).map(({ key, label, Icon, ...rest }) => {
             const active = activeTab === key;
