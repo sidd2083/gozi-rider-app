@@ -1,21 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   Linking,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import MapView, { Circle, Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
-import { Crosshair, ExternalLink, Flame, MapPin, Navigation, Store } from 'lucide-react-native';
+import { Crosshair, ExternalLink, Flame, Lock, MapPin, Navigation, Phone, Store } from 'lucide-react-native';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db, firebaseConfig } from '../config/firebase';
-import { Rider, RiderAssignment, RiderHotspot } from '../types/rider';
+import { SlideToConfirm } from '../components/SlideToConfirm';
+import { transitionAssignmentTx } from '../services/riderService';
+import { Rider, RiderAssignment, RiderHotspot, RiderOpsConfig } from '../types/rider';
 
 interface MapScreenProps {
   rider: Rider;
   activeAssignment: RiderAssignment | null;
+  config: RiderOpsConfig;
   hotspots: RiderHotspot[];
   onOpenOrders?: () => void;
 }
@@ -102,6 +107,7 @@ function hotspotColor(level: RiderHotspot['demandLevel']) {
 export const MapScreen: React.FC<MapScreenProps> = ({
   rider,
   activeAssignment,
+  config,
   hotspots,
   onOpenOrders,
 }) => {
@@ -110,6 +116,8 @@ export const MapScreen: React.FC<MapScreenProps> = ({
   const riderLng = rider.lng ?? 85.0331;
 
   const [liveSubOrders, setLiveSubOrders] = useState<any[]>([]);
+  const [updating, setUpdating] = useState(false);
+  const [deliveryOtp, setDeliveryOtp] = useState('');
   const [navTarget, setNavTarget] = useState<{
     lat: number;
     lng: number;
@@ -341,7 +349,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({
         </TouchableOpacity>
       </View>
 
-      {/* Bottom Clean Light Panel */}
+      {/* Bottom Clean Light Progressive Action Panel */}
       {activeAssignment ? (
         <View style={styles.deliverySheet}>
           <View style={styles.sheetHeader}>
@@ -362,16 +370,132 @@ export const MapScreen: React.FC<MapScreenProps> = ({
                 <Text style={styles.miniOtpVal}>{activeAssignment.parentPickupOtp}</Text>
               </View>
             ) : null}
+            <TouchableOpacity
+              style={styles.callMiniBtn}
+              onPress={() => {
+                const ph = navTarget?.mode === 'dropoff' ? activeAssignment.customerPhone : activePickupStop?.shopPhone;
+                if (ph) Linking.openURL(`tel:${ph}`).catch(() => {});
+              }}
+            >
+              <Phone size={15} color="#0F766E" />
+            </TouchableOpacity>
           </View>
+
+          {/* Compact Multi-Shop Progress Pills */}
+          {activeAssignment.status !== 'PICKED_UP' && stops.length > 0 ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {stops.map((st, idx) => {
+                const sub = liveSubOrders.find((s) => s.shopId === st.shopId);
+                const done = Boolean(sub?.pickupOtpVerified ?? activeAssignment.pickupOtps?.[st.shopId]?.verified);
+                return (
+                  <View
+                    key={st.subOrderId || idx}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: 99,
+                      backgroundColor: done ? '#DCFCE7' : '#FEF3C7',
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: done ? '#166534' : '#92400E' }}>
+                      {st.shopName}: {done ? 'Picked up ✓' : 'Waiting'}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
+
+          {/* Progressive Next Action */}
+          {(activeAssignment.status === 'ASSIGNED' || activeAssignment.status === 'PENDING_ACK') && (
+            <TouchableOpacity
+              style={styles.orderStepBtn}
+              disabled={updating}
+              onPress={async () => {
+                setUpdating(true);
+                try {
+                  await transitionAssignmentTx({ assignment: activeAssignment, nextStatus: 'READY', config });
+                } catch (e: any) {
+                  Alert.alert('Error', e?.message || 'Could not update status.');
+                } finally {
+                  setUpdating(false);
+                }
+              }}
+            >
+              <Text style={styles.orderStepBtnText}>{updating ? 'Starting...' : 'READY — START ROUTE'}</Text>
+            </TouchableOpacity>
+          )}
+
+          {(activeAssignment.status === 'READY' || activeAssignment.status === 'ARRIVED_AT_SHOP') && (() => {
+            const allVerified = stops.length > 0 && nextUnverifiedIdx === -1;
+            return allVerified ? (
+              <SlideToConfirm
+                label="ALL ITEMS PICKED UP → OUT FOR DELIVERY"
+                color="#7C3AED"
+                loading={updating}
+                onConfirm={async () => {
+                  setUpdating(true);
+                  try {
+                    await transitionAssignmentTx({ assignment: activeAssignment, nextStatus: 'PICKED_UP', config });
+                  } catch (e: any) {
+                    Alert.alert('Error', e?.message || 'Could not start delivery.');
+                  } finally {
+                    setUpdating(false);
+                  }
+                }}
+              />
+            ) : (
+              <View style={styles.lockedRow}>
+                <Lock size={14} color="#64748B" />
+                <Text style={styles.lockedRowText}>
+                  Show OTP {activeAssignment.parentPickupOtp || ''} at each shop to unlock delivery
+                </Text>
+              </View>
+            );
+          })()}
+
+          {activeAssignment.status === 'PICKED_UP' && (
+            <View style={{ gap: 8 }}>
+              <TextInput
+                style={styles.otpInput}
+                placeholder="Customer 4-Digit Delivery OTP *"
+                keyboardType="number-pad"
+                maxLength={6}
+                value={deliveryOtp}
+                onChangeText={setDeliveryOtp}
+              />
+              <SlideToConfirm
+                label="SLIDE TO MARK DELIVERED"
+                color="#059669"
+                loading={updating}
+                onConfirm={async () => {
+                  setUpdating(true);
+                  try {
+                    await transitionAssignmentTx({
+                      assignment: activeAssignment,
+                      nextStatus: 'DELIVERED',
+                      config,
+                      deliveryOtp: deliveryOtp.trim() || undefined,
+                    });
+                    setDeliveryOtp('');
+                  } catch (e: any) {
+                    Alert.alert('OTP / Delivery Error', e?.message || 'Could not mark delivered.');
+                  } finally {
+                    setUpdating(false);
+                  }
+                }}
+              />
+            </View>
+          )}
 
           <View style={styles.sheetBtns}>
             <TouchableOpacity style={styles.gmapsBtn} onPress={launchExternalGoogleMaps}>
-              <ExternalLink size={16} color="#FFFFFF" />
-              <Text style={styles.gmapsBtnText}>Google Maps</Text>
+              <ExternalLink size={15} color="#FFFFFF" />
+              <Text style={styles.gmapsBtnText}>External Maps</Text>
             </TouchableOpacity>
             {onOpenOrders ? (
-              <TouchableOpacity style={styles.orderStepBtn} onPress={onOpenOrders}>
-                <Text style={styles.orderStepBtnText}>Open Order & OTP</Text>
+              <TouchableOpacity style={styles.secondaryBtn} onPress={onOpenOrders}>
+                <Text style={styles.secondaryBtnText}>Order Details</Text>
               </TouchableOpacity>
             ) : null}
           </View>
@@ -518,7 +642,6 @@ const styles = StyleSheet.create({
   },
   gmapsBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
   orderStepBtn: {
-    flex: 1,
     height: 46,
     borderRadius: 12,
     backgroundColor: '#0F766E',
@@ -526,6 +649,45 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   orderStepBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  callMiniBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#CCFBF1',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  lockedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F1F5F9',
+    padding: 10,
+    borderRadius: 10,
+  },
+  lockedRowText: { flex: 1, fontSize: 11, fontWeight: '700', color: '#475569' },
+  otpInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    height: 44,
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  secondaryBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  secondaryBtnText: { color: '#0F172A', fontSize: 13, fontWeight: '800' },
   hotspotList: {
     maxHeight: '36%',
     backgroundColor: '#FFFFFF',

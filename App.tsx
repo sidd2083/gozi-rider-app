@@ -111,6 +111,7 @@ export default function App() {
   const [cashLedger, setCashLedger] = useState<RiderCashLedgerEntry[]>([]);
   const [penalties, setPenalties] = useState<RiderPenalty[]>([]);
   const [hotspots, setHotspots] = useState<RiderHotspot[]>([]);
+  const [liveParentOrderStatus, setLiveParentOrderStatus] = useState<string | null>(null);
 
   const alertedAssignmentIdRef = useRef<string | null>(null);
 
@@ -293,10 +294,35 @@ export default function App() {
     );
   }
 
-  const activeAssignment =
+  const candidateActive =
     assignments.find((a) =>
       ['ASSIGNED', 'PENDING_ACK', 'READY', 'ARRIVED_AT_SHOP', 'PICKED_UP'].includes(a.status)
     ) || null;
+
+  // Authoritative Parent Order status sync: if Admin marks parent delivered/cancelled/failed,
+  // clear active task immediately even if an assignment doc was slightly behind.
+  useEffect(() => {
+    if (!candidateActive?.orderId) {
+      setLiveParentOrderStatus(null);
+      return;
+    }
+    return onSnapshot(
+      doc(db, 'orders', candidateActive.orderId),
+      (snap) => {
+        if (snap.exists()) {
+          setLiveParentOrderStatus(String((snap.data() as any).status || '').toLowerCase());
+        } else {
+          setLiveParentOrderStatus(null);
+        }
+      },
+      () => {}
+    );
+  }, [candidateActive?.orderId]);
+
+  const isParentTerminal =
+    liveParentOrderStatus !== null &&
+    ['delivered', 'cancelled', 'failed', 'rejected'].includes(liveParentOrderStatus);
+  const activeAssignment = isParentTerminal ? null : candidateActive;
   const recentAssignments = assignments.filter((a) => a.id !== activeAssignment?.id);
   const today = todayDateString();
   const todayBookings = bookings.filter((b) => b.date === today);
@@ -334,6 +360,7 @@ export default function App() {
             <MapScreen
               rider={rider}
               activeAssignment={activeAssignment}
+              config={config}
               hotspots={hotspots}
               onOpenOrders={() => navigateTab('orders')}
             />
