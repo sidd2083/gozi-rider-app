@@ -466,6 +466,9 @@ export async function riderMarkBusyAndReassignTx(params: {
     tx.update(orderRef, {
       status: 'waiting_for_rider',
       fulfillmentStage: 'WAITING_FOR_RIDER',
+      riderId: null,
+      riderName: null,
+      riderPhone: null,
       failureReason: `Rider ${params.rider.name} marked busy before pickup`,
       timeline,
       updatedAt: nowIso,
@@ -475,6 +478,9 @@ export async function riderMarkBusyAndReassignTx(params: {
       if (s.riderId === params.rider.id && s.status === 'ASSIGNED_TO_RIDER') {
         tx.update(doc(db, 'subOrders', s.id), {
           status: 'PACKED',
+          riderId: null,
+          riderName: null,
+          riderPhone: null,
           updatedAt: nowIso,
         });
       }
@@ -556,16 +562,17 @@ export async function transitionAssignmentTx(params: {
     }
 
     if (params.nextStatus === 'DELIVERED') {
-      if (otpSnap.exists()) {
-        const otpDoc = otpSnap.data() as any;
-        if (!otpDoc.verified) {
-          const entered = String(params.deliveryOtp || '').trim();
-          if (!entered) {
-            throw new Error('Ask the customer for their 4-digit Delivery OTP before marking delivered.');
-          }
-          if (String(otpDoc.otp || '').trim() !== entered) {
-            throw new Error('Incorrect Customer Delivery OTP. Please check with the customer.');
-          }
+      const otpDoc = otpSnap.exists() ? (otpSnap.data() as any) : null;
+      const expectedOtp = String(otpDoc?.otp || order.customerDeliveryOtp || '').trim();
+      if (expectedOtp && !otpDoc?.verified) {
+        const entered = String(params.deliveryOtp || '').trim();
+        if (!entered) {
+          throw new Error('Ask the customer for their 4-digit Delivery OTP before marking delivered.');
+        }
+        if (expectedOtp !== entered) {
+          throw new Error('Incorrect Customer Delivery OTP. Please check with the customer.');
+        }
+        if (otpSnap.exists()) {
           tx.update(otpRef, { verified: true, verifiedAt: nowIso, updatedAt: nowIso });
         }
       }
@@ -691,9 +698,9 @@ export async function transitionAssignmentTx(params: {
             id: `LED-${s.id}`,
             shopId: s.data.shopId,
             subOrderId: s.id,
-            subOrderNumber: s.data.subOrderNumber,
+            subOrderNumber: String(s.data.subOrderNumber || s.id).slice(0, 64),
             parentOrderId: cur.orderId,
-            parentOrderNumber: cur.orderNumber,
+            parentOrderNumber: String(cur.orderNumber || cur.orderId).slice(0, 64),
             type: 'ORDER_DELIVERED',
             grossSales,
             commissionDeducted: commission,
