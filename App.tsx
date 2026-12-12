@@ -318,6 +318,30 @@ function RiderMainApp() {
     };
   }, [account?.riderId]);
 
+  const candidateActive =
+    assignments.find((a) =>
+      ['ASSIGNED', 'PENDING_ACK', 'READY', 'ARRIVED_AT_SHOP', 'PICKED_UP'].includes(a.status)
+    ) || null;
+
+  // Authoritative Parent Order status sync: keep BEFORE early returns so hook order is always identical
+  useEffect(() => {
+    if (!candidateActive?.orderId) {
+      setLiveParentOrderStatus(null);
+      return;
+    }
+    return onSnapshot(
+      doc(db, 'orders', candidateActive.orderId),
+      (snap) => {
+        if (snap.exists()) {
+          setLiveParentOrderStatus(String((snap.data() as any).status || '').toLowerCase());
+        } else {
+          setLiveParentOrderStatus(null);
+        }
+      },
+      () => {}
+    );
+  }, [candidateActive?.orderId]);
+
   if (booting) {
     return (
       <View style={styles.boot}>
@@ -339,31 +363,6 @@ function RiderMainApp() {
       </SafeAreaProvider>
     );
   }
-
-  const candidateActive =
-    assignments.find((a) =>
-      ['ASSIGNED', 'PENDING_ACK', 'READY', 'ARRIVED_AT_SHOP', 'PICKED_UP'].includes(a.status)
-    ) || null;
-
-  // Authoritative Parent Order status sync: if Admin marks parent delivered/cancelled/failed,
-  // clear active task immediately even if an assignment doc was slightly behind.
-  useEffect(() => {
-    if (!candidateActive?.orderId) {
-      setLiveParentOrderStatus(null);
-      return;
-    }
-    return onSnapshot(
-      doc(db, 'orders', candidateActive.orderId),
-      (snap) => {
-        if (snap.exists()) {
-          setLiveParentOrderStatus(String((snap.data() as any).status || '').toLowerCase());
-        } else {
-          setLiveParentOrderStatus(null);
-        }
-      },
-      () => {}
-    );
-  }, [candidateActive?.orderId]);
 
   const isParentTerminal =
     liveParentOrderStatus !== null &&
