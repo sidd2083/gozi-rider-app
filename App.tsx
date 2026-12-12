@@ -21,6 +21,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import * as Notifications from 'expo-notifications';
 import { Home, Map, Package, User, Wallet } from 'lucide-react-native';
 import { auth, db } from './src/config/firebase';
 import { AccountScreen } from './src/screens/AccountScreen';
@@ -54,7 +55,41 @@ import {
 
 type TabKey = 'home' | 'orders' | 'map' | 'earnings' | 'account';
 
-export default function App() {
+class RiderErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected app error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, backgroundColor: '#FFFFFF' }}>
+          <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F172A', marginBottom: 8 }}>
+            Gozi Rider Error
+          </Text>
+          <Text style={{ fontSize: 13, color: '#475569', textAlign: 'center', marginBottom: 16 }}>
+            {this.state.message}
+          </Text>
+          <TouchableOpacity
+            onPress={() => this.setState({ hasError: false, message: '' })}
+            style={{ backgroundColor: '#0F766E', paddingHorizontal: 20, paddingVertical: 12, borderRadius: 12 }}
+          >
+            <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>Reload App</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function RiderMainApp() {
   const [booting, setBooting] = useState(true);
   const [account, setAccount] = useState<RiderAccountMapping | null>(null);
   const [rider, setRider] = useState<Rider | null>(null);
@@ -155,10 +190,19 @@ export default function App() {
     const riderId = account.riderId;
     const today = todayDateString();
 
-    setupRiderNotifications().then((token) => {
-      if (token) {
-        updateDoc(doc(db, 'riders', riderId), { fcmToken: token }).catch(() => {});
-      }
+    setupRiderNotifications()
+      .then((token) => {
+        if (token) {
+          updateDoc(doc(db, 'riders', riderId), { fcmToken: token, expoPushToken: token }).catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    const notifRecvSub = Notifications.addNotificationReceivedListener(() => {
+      navigateTab('home');
+    });
+    const notifTapSub = Notifications.addNotificationResponseReceivedListener(() => {
+      navigateTab('home');
     });
 
     const unsubs = [
@@ -268,6 +312,8 @@ export default function App() {
 
     return () => {
       unsubs.forEach((u) => u());
+      notifRecvSub.remove();
+      notifTapSub.remove();
       stopAdaptiveRiderLocationTracking();
     };
   }, [account?.riderId]);
@@ -408,6 +454,14 @@ export default function App() {
         </View>
       </SafeAreaView>
     </SafeAreaProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <RiderErrorBoundary>
+      <RiderMainApp />
+    </RiderErrorBoundary>
   );
 }
 

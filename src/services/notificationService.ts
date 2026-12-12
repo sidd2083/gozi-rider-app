@@ -4,47 +4,48 @@ import * as Haptics from 'expo-haptics';
 
 export const RIDER_ORDER_CHANNEL_ID = 'gozi_rider_orders_loud';
 
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
-});
+try {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowAlert: true,
+      shouldPlaySound: true,
+      shouldSetBadge: true,
+      shouldShowBanner: true,
+      shouldShowList: true,
+    }),
+  });
+} catch {
+  // Safe no-op if native module is unavailable
+}
 
 export async function setupRiderNotifications(): Promise<string | null> {
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync(RIDER_ORDER_CHANNEL_ID, {
-      name: 'New Delivery Assignments',
-      importance: Notifications.AndroidImportance.MAX,
-      vibrationPattern: [0, 500, 250, 500, 250, 500],
-      lightColor: '#0F766E',
-      sound: 'default',
-      bypassDnd: true,
-      enableVibrate: true,
-      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
-    });
-  }
-
-  const { status: existingStatus } = await Notifications.getPermissionsAsync();
-  let finalStatus = existingStatus;
-  if (existingStatus !== 'granted') {
-    const { status } = await Notifications.requestPermissionsAsync();
-    finalStatus = status;
-  }
-  if (finalStatus !== 'granted') return null;
-
   try {
-    const expoRes = await Notifications.getExpoPushTokenAsync();
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync(RIDER_ORDER_CHANNEL_ID, {
+        name: 'New Delivery Assignments',
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 500, 250, 500, 250, 500],
+        lightColor: '#0F766E',
+        sound: 'default',
+        bypassDnd: true,
+        enableVibrate: true,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      });
+    }
+
+    const { status: existingStatus } = await Notifications.getPermissionsAsync();
+    let finalStatus = existingStatus;
+    if (existingStatus !== 'granted') {
+      const { status } = await Notifications.requestPermissionsAsync();
+      finalStatus = status;
+    }
+    if (finalStatus !== 'granted') return null;
+
+    const expoRes = await Notifications.getExpoPushTokenAsync().catch(() => null);
     if (expoRes?.data) return expoRes.data;
-  } catch {
-    // Fallback to device token
-  }
-  try {
-    const tokenRes = await Notifications.getDevicePushTokenAsync();
-    return typeof tokenRes.data === 'string' ? tokenRes.data : null;
+
+    const tokenRes = await Notifications.getDevicePushTokenAsync().catch(() => null);
+    return typeof tokenRes?.data === 'string' ? tokenRes.data : null;
   } catch {
     return null;
   }
@@ -60,8 +61,8 @@ export async function triggerLoudAssignmentAlert(orderNumber: string, shopName: 
   try {
     await Notifications.scheduleNotificationAsync({
       content: {
-        title: `New Delivery: ${orderNumber}`,
-        body: `Pickup from ${shopName}. Tap to acknowledge within 2 minutes!`,
+        title: `New Delivery Assigned: #${orderNumber}`,
+        body: `Pickup from ${shopName}. Tap READY to open navigation.`,
         sound: true,
         priority: Notifications.AndroidNotificationPriority.MAX,
         vibrate: [0, 400, 200, 400, 200, 400],
@@ -69,6 +70,6 @@ export async function triggerLoudAssignmentAlert(orderNumber: string, shopName: 
       trigger: null,
     });
   } catch {
-    // Ignore in web preview
+    // Ignore in web preview / unsupported environments
   }
 }
